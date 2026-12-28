@@ -28,7 +28,7 @@ jobs:
         run: |
           set -o pipefail
           gradle assembleDebug --no-daemon 2>&1 | tee gradle_build.log || {
-            ERR=$(grep -E "e: |FAILURE:|What went wrong:|Execution failed" -A 3 gradle_build.log | head -n 20 | tr '\n' ' ')
+            ERR=$(grep -E "e: |FAILURE:|What went wrong:|Execution failed" -A 18 gradle_build.log | head -n 30 | tr '\n' ' ')
             echo "::error::$ERR"
             exit 1
           }
