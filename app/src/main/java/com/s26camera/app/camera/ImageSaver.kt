@@ -13,6 +13,7 @@ import androidx.camera.core.ImageProxy
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.min
 
 object ImageSaver {
 
@@ -20,17 +21,21 @@ object ImageSaver {
         context: Context,
         imageProxy: ImageProxy,
         softwareZoomScale: Float,
-        mirrorHorizontally: Boolean
+        mirrorHorizontally: Boolean,
+        aspectRatio: CameraAspectRatio,
+        jpegQuality: Int
     ): Uri? {
         return try {
             val buffer = imageProxy.planes[0].buffer
             val rawBytes = ByteArray(buffer.remaining())
             buffer.get(rawBytes)
 
-            val needsTransform = softwareZoomScale > 1.01f || mirrorHorizontally
+            val needsSquareCrop = aspectRatio == CameraAspectRatio.RATIO_1_1
+            val needsTransform = softwareZoomScale > 1.01f || mirrorHorizontally || needsSquareCrop
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
 
             val finalBytes: ByteArray = if (!needsTransform) {
+                // Zero-recompression passthrough preserves 100% sensor detail and Ultra HDR gainmap
                 rawBytes
             } else {
                 val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
@@ -54,7 +59,7 @@ object ImageSaver {
                     decoded
                 }
 
-                val cropped = if (softwareZoomScale > 1.01f) {
+                val zoomed = if (softwareZoomScale > 1.01f) {
                     val cropWidth = (oriented.width / softwareZoomScale)
                         .toInt()
                         .coerceIn(1, oriented.width)
@@ -71,9 +76,20 @@ object ImageSaver {
                     oriented
                 }
 
+                val finalBitmap = if (needsSquareCrop && zoomed.width != zoomed.height) {
+                    val side = min(zoomed.width, zoomed.height)
+                    val left = ((zoomed.width - side) / 2).coerceAtLeast(0)
+                    val top = ((zoomed.height - side) / 2).coerceAtLeast(0)
+                    Bitmap.createBitmap(zoomed, left, top, side, side).also {
+                        if (it !== zoomed) zoomed.recycle()
+                    }
+                } else {
+                    zoomed
+                }
+
                 val out = ByteArrayOutputStream()
-                cropped.compress(Bitmap.CompressFormat.JPEG, 96, out)
-                cropped.recycle()
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(80, 100), out)
+                finalBitmap.recycle()
                 out.toByteArray()
             }
 
