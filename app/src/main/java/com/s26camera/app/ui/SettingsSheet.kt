@@ -49,7 +49,7 @@ fun SettingsSheet(
     onUpdateSettings: ((CameraSettings) -> CameraSettings, Boolean) -> Unit,
     probeReport: String,
     isProbeRunning: Boolean,
-    onRunProbe: () -> Unit,
+    onRunProbe: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -299,10 +299,16 @@ fun SettingsSheet(
                         }
                     )
                     PillOption(
-                        label = if (isProbeRunning) "Testando... (até 3 min)" else "Testar 24/50MP",
+                        label = "24/50MP • Passo 1: ler campos",
+                        selected = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onRunProbe(1) }
+                    )
+                    PillOption(
+                        label = if (isProbeRunning) "Consultando..." else "24/50MP • Passo 2: consultar suporte",
                         selected = isProbeRunning,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { if (!isProbeRunning) onRunProbe() }
+                        onClick = { if (!isProbeRunning) onRunProbe(2) }
                     )
                     if (probeReport.isNotEmpty()) {
                         PillOption(

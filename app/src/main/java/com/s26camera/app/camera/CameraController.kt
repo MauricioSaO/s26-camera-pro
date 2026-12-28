@@ -115,7 +115,11 @@ class CameraController(
     private val scope: CoroutineScope
 ) {
     private val _uiState = MutableStateFlow(
-        CameraUiState(settings = CameraPreferencesStore.load(context))
+        CameraUiState(
+            settings = CameraPreferencesStore.load(context),
+            probeReport = context.getSharedPreferences("highres_probe", Context.MODE_PRIVATE)
+                .getString("report", "").orEmpty()
+        )
     )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
@@ -1072,21 +1076,28 @@ class CameraController(
             }
     }
 
-    fun runHighResProbe() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+    private val probeLog = context.getSharedPreferences("highres_probe", Context.MODE_PRIVATE)
+
+    private fun appendProbeLine(line: String) {
+        val report = (probeLog.getString("report", "").orEmpty() + line + "\n").takeLast(6000)
+        probeLog.edit().putString("report", report).commit()
+        _uiState.update { it.copy(probeReport = report) }
+    }
+
+    fun runHighResProbe(step: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (_uiState.value.isProbeRunning || _uiState.value.isRecording) return
+        val probe = HighResProbe(context, ::appendProbeLine)
+        if (step == 1) {
+            runCatching { probe.readFields() }.onFailure { appendProbeLine("Falhou: ${it.message}") }
+            return
+        }
         val provider = cameraProvider ?: return
-        _uiState.update { it.copy(isProbeRunning = true, probeReport = "") }
+        _uiState.update { it.copy(isProbeRunning = true) }
         provider.unbindAll()
         Thread {
             Thread.sleep(1200) // espera o CameraX liberar a câmera
-            runCatching {
-                HighResProbe(context) { line ->
-                    _uiState.update { it.copy(probeReport = it.probeReport + line + "\n") }
-                }.run()
-            }.onFailure { error ->
-                _uiState.update { it.copy(probeReport = it.probeReport + "Teste interrompido: ${error.message}\n") }
-            }
+            runCatching { probe.askSupport() }.onFailure { appendProbeLine("Falhou: ${it.message}") }
             ContextCompat.getMainExecutor(context).execute {
                 _uiState.update { it.copy(isProbeRunning = false) }
                 rebindUseCases()
