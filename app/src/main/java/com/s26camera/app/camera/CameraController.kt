@@ -97,7 +97,9 @@ data class CameraUiState(
     val lastCaptureLatencyMs: Long? = null,
     val activeResolutionLabel: String = "",
     val hardwareSensors: List<HardwareSensorSummary> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val probeReport: String = "",
+    val isProbeRunning: Boolean = false
 )
 
 private data class DiscoveredCamera(
@@ -1068,6 +1070,28 @@ class CameraController(
                     }
                 }
             }
+    }
+
+    fun runHighResProbe() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        if (_uiState.value.isProbeRunning || _uiState.value.isRecording) return
+        val provider = cameraProvider ?: return
+        _uiState.update { it.copy(isProbeRunning = true, probeReport = "") }
+        provider.unbindAll()
+        Thread {
+            Thread.sleep(1200) // espera o CameraX liberar a câmera
+            runCatching {
+                HighResProbe(context) { line ->
+                    _uiState.update { it.copy(probeReport = it.probeReport + line + "\n") }
+                }.run()
+            }.onFailure { error ->
+                _uiState.update { it.copy(probeReport = it.probeReport + "Teste interrompido: ${error.message}\n") }
+            }
+            ContextCompat.getMainExecutor(context).execute {
+                _uiState.update { it.copy(isProbeRunning = false) }
+                rebindUseCases()
+            }
+        }.start()
     }
 
     fun shutdown() {

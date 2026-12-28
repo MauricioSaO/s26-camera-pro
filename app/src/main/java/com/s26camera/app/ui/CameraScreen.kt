@@ -907,6 +907,9 @@ fun CameraScreen(controller: CameraController) {
         SettingsSheet(
             settings = settings,
             hardwareSensors = uiState.hardwareSensors,
+            probeReport = uiState.probeReport,
+            isProbeRunning = uiState.isProbeRunning,
+            onRunProbe = { controller.runHighResProbe() },
             onUpdateSettings = { transform, needsRebind ->
                 controller.updateSettings(transform, needsRebind)
             },

@@ -47,6 +47,9 @@ fun SettingsSheet(
     settings: CameraSettings,
     hardwareSensors: List<HardwareSensorSummary>,
     onUpdateSettings: ((CameraSettings) -> CameraSettings, Boolean) -> Unit,
+    probeReport: String,
+    isProbeRunning: Boolean,
+    onRunProbe: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -295,6 +298,25 @@ fun SettingsSheet(
                             clipboard.setText(AnnotatedString(diagnosticsReport(hardwareSensors)))
                         }
                     )
+                    PillOption(
+                        label = if (isProbeRunning) "Testando... (até 3 min)" else "Testar 24/50MP",
+                        selected = isProbeRunning,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { if (!isProbeRunning) onRunProbe() }
+                    )
+                    if (probeReport.isNotEmpty()) {
+                        PillOption(
+                            label = "Copiar resultado do teste",
+                            selected = false,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { clipboard.setText(AnnotatedString(probeReport)) }
+                        )
+                        Text(
+                            text = probeReport,
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
                     hardwareSensors.forEach { sensor ->
                         Column(
                             modifier = Modifier
