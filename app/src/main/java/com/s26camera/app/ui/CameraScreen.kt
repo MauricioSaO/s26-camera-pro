@@ -505,7 +505,7 @@ fun CameraScreen(controller: CameraController) {
                     horizontalArrangement = Arrangement.spacedBy(26.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PhotoResolutionOption.entries.forEach { option ->
+                    PhotoResolutionOption.available.forEach { option ->
                         val selected = settings.photoResolution == option
                         Text(
                             text = option.label,

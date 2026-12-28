@@ -4,10 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
@@ -171,77 +168,7 @@ class CameraController(
     }
 
     private fun inspectDeviceCameraHardware() {
-        val summaries = mutableListOf<HardwareSensorSummary>()
-        runCatching {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            for (id in cm.cameraIdList) {
-                runCatching {
-                    val chars = cm.getCameraCharacteristics(id)
-                    val facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
-                        CameraCharacteristics.LENS_FACING_BACK -> "Traseira"
-                        CameraCharacteristics.LENS_FACING_FRONT -> "Frontal"
-                        else -> "Externa"
-                    }
-                    val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                    val normalSizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
-                    val highSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        map?.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
-                    } else {
-                        emptyList()
-                    }
-                    val maxSize = (normalSizes + highSizes)
-                        .maxByOrNull { it.width.toLong() * it.height.toLong() }
-                    val maxResStr = if (maxSize != null) {
-                        val mp = (maxSize.width.toLong() * maxSize.height.toLong()) / 1_000_000f
-                        String.format(Locale.US, "%.1fMP (%dx%d)", mp, maxSize.width, maxSize.height)
-                    } else {
-                        "N/D"
-                    }
-
-                    val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                        ?.joinToString(", ") { String.format(Locale.US, "%.2fmm", it) } ?: "N/D"
-                    val apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
-                        ?.joinToString(", ") { String.format(Locale.US, "f/%.1f", it) } ?: "N/D"
-
-                    val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { r ->
-                            String.format(Locale.US, "%.2fx .. %.1fx", r.lower, r.upper)
-                        } ?: "1.0x"
-                    } else {
-                        "1.0x"
-                    }
-
-                    val physIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        chars.physicalCameraIds.joinToString(", ").ifEmpty { "Sensor único" }
-                    } else {
-                        "Sensor único"
-                    }
-
-                    val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-                    val supportsRaw = caps?.contains(
-                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW
-                    ) == true
-                    val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-                    val hasOis = oisModes?.contains(
-                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-                    ) == true
-
-                    summaries.add(
-                        HardwareSensorSummary(
-                            cameraId = id,
-                            facingLabel = facing,
-                            maxJpegResolution = maxResStr,
-                            focalLengthsMm = focals,
-                            apertures = apertures,
-                            zoomRange = zoomRange,
-                            physicalSubIds = physIds,
-                            supportsRaw = supportsRaw,
-                            hasOis = hasOis
-                        )
-                    )
-                }
-            }
-        }
+        val summaries = HardwareDiagnostics.inspect(context)
         _uiState.update { it.copy(hardwareSensors = summaries) }
     }
 

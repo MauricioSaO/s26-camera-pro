@@ -32,7 +32,13 @@ enum class CapturePriority(val label: String, val subtitle: String) {
 enum class PhotoResolutionOption(val label: String, val targetPixels: Int) {
     RES_50M("50M", 50_000_000),
     RES_24M("24M", 24_000_000),
-    RES_12M("12M", 12_000_000)
+    RES_12M("12M", 12_000_000);
+
+    companion object {
+        // Só o que o aparelho entrega de verdade aos apps. 24M e 50M voltam
+        // quando houver captura real (ver Diagnóstico de Sensores).
+        val available = listOf(RES_12M)
+    }
 }
 
 enum class VideoResolutionOption(val label: String) {
@@ -66,7 +72,7 @@ data class ProManualSettings(
 data class CameraSettings(
     val aspectRatio: CameraAspectRatio = CameraAspectRatio.RATIO_3_4,
     val capturePriority: CapturePriority = CapturePriority.MAX_QUALITY,
-    val photoResolution: PhotoResolutionOption = PhotoResolutionOption.RES_24M,
+    val photoResolution: PhotoResolutionOption = PhotoResolutionOption.RES_12M,
     val enableHdrExtension: Boolean = true,
     val enableUltraHdr: Boolean = true,
     val jpegQuality: Int = 98,
@@ -107,9 +113,10 @@ object CameraPreferencesStore {
             capturePriority = runCatching {
                 CapturePriority.valueOf(prefs.getString("capturePriority", defaults.capturePriority.name)!!)
             }.getOrDefault(defaults.capturePriority),
+            // Ignora um 24M/50M salvo por versões anteriores (era só ampliação).
             photoResolution = runCatching {
                 PhotoResolutionOption.valueOf(prefs.getString("photoResolution", defaults.photoResolution.name)!!)
-            }.getOrDefault(defaults.photoResolution),
+            }.getOrNull()?.takeIf { it in PhotoResolutionOption.available } ?: defaults.photoResolution,
             enableHdrExtension = prefs.getBoolean("enableHdrExtension", defaults.enableHdrExtension),
             enableUltraHdr = prefs.getBoolean("enableUltraHdr", defaults.enableUltraHdr),
             jpegQuality = prefs.getInt("jpegQuality", defaults.jpegQuality),
@@ -168,5 +175,7 @@ data class HardwareSensorSummary(
     val zoomRange: String,
     val physicalSubIds: String,
     val supportsRaw: Boolean,
-    val hasOis: Boolean
+    val hasOis: Boolean,
+    val isPhysicalOnly: Boolean = false,
+    val detailLines: List<String> = emptyList()
 )

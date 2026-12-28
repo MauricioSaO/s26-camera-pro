@@ -29,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +51,7 @@ fun SettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showHardwareInspector by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -112,7 +115,7 @@ fun SettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                PhotoResolutionOption.entries.forEach { res ->
+                PhotoResolutionOption.available.forEach { res ->
                     PillOption(
                         label = res.label,
                         selected = settings.photoResolution == res,
@@ -269,7 +272,7 @@ fun SettingsSheet(
                         color = Color(0xFFFFD60A)
                     )
                     Text(
-                        text = "${hardwareSensors.size} câmeras expostas pelo firmware Camera2",
+                        text = "${hardwareSensors.count { !it.isPhysicalOnly }} câmeras expostas pelo firmware Camera2",
                         fontSize = 11.sp,
                         color = Color.White.copy(alpha = 0.7f)
                     )
@@ -284,6 +287,14 @@ fun SettingsSheet(
 
             AnimatedVisibility(visible = showHardwareInspector) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillOption(
+                        label = "Copiar diagnóstico",
+                        selected = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            clipboard.setText(AnnotatedString(diagnosticsReport(hardwareSensors)))
+                        }
+                    )
                     hardwareSensors.forEach { sensor ->
                         Column(
                             modifier = Modifier
@@ -294,7 +305,7 @@ fun SettingsSheet(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "Camera ID ${sensor.cameraId} • ${sensor.facingLabel}",
+                                text = sensorTitle(sensor),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
@@ -314,6 +325,13 @@ fun SettingsSheet(
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.7f)
                             )
+                            sensor.detailLines.forEach { line ->
+                                Text(
+                                    text = line,
+                                    fontSize = 11.sp,
+                                    color = Color.White.copy(alpha = 0.7f)
+                                )
+                            }
                         }
                     }
                 }
@@ -321,6 +339,20 @@ fun SettingsSheet(
         }
     }
 }
+
+private fun sensorTitle(sensor: HardwareSensorSummary): String =
+    "Camera ID ${sensor.cameraId} • ${sensor.facingLabel}" +
+        if (sensor.isPhysicalOnly) " (sensor físico)" else ""
+
+private fun diagnosticsReport(sensors: List<HardwareSensorSummary>): String =
+    sensors.joinToString("\n\n") { s ->
+        (listOf(
+            sensorTitle(s),
+            "Máx JPEG: ${s.maxJpegResolution}",
+            "Lente: ${s.focalLengthsMm} (${s.apertures}) • Zoom: ${s.zoomRange}",
+            "Sensores físicos: ${s.physicalSubIds} • OIS: ${s.hasOis} • RAW: ${s.supportsRaw}"
+        ) + s.detailLines).joinToString("\n")
+    }
 
 @Composable
 private fun SectionTitle(text: String) {

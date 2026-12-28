@@ -43,14 +43,9 @@ object ImageSaver {
             val origPixels = imageProxy.width.toLong() * imageProxy.height.toLong()
             val needsSquareCrop = aspectRatio == CameraAspectRatio.RATIO_1_1
 
-            // Check if user selected 24M or 12M while sensor delivered higher (e.g. 50MP),
-            // or selected 24M/50M when HAL capped third-party apps at 12MP.
+            // Nunca amplia: só reduz se o sensor entregar bem mais que o alvo.
             val targetPixels = photoResolution.targetPixels.toLong()
-            val needsResize = when (photoResolution) {
-                PhotoResolutionOption.RES_12M -> origPixels > 15_000_000L
-                PhotoResolutionOption.RES_24M -> origPixels > 27_000_000L || origPixels in 10_000_000L..20_000_000L
-                PhotoResolutionOption.RES_50M -> origPixels in 10_000_000L..42_000_000L
-            }
+            val needsResize = origPixels > targetPixels * 5 / 4
 
             val needsTransform = softwareZoomScale > 1.01f ||
                 mirrorHorizontally ||
@@ -116,7 +111,7 @@ object ImageSaver {
                 val curPixels = aspectCropped.width.toLong() * aspectCropped.height.toLong()
                 val finalBitmap = if (needsResize && curPixels > 0L && softwareZoomScale <= 1.05f) {
                     val scale = sqrt(targetPixels.toDouble() / curPixels.toDouble())
-                        .coerceIn(0.45, 2.05)
+                        .coerceAtMost(1.0)
                     if (kotlin.math.abs(scale - 1.0) > 0.06) {
                         val targetW = (aspectCropped.width * scale).roundToInt().coerceAtLeast(1)
                         val targetH = (aspectCropped.height * scale).roundToInt().coerceAtLeast(1)
