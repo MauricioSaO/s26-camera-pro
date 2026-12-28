@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.s26camera.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.s26camera.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 2
         versionName = "2.0.0"
     }
