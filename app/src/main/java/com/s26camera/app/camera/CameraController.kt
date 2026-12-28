@@ -155,7 +155,7 @@ class CameraController(
                 val c2 = Camera2CameraInfo.from(info)
                 val id = c2.cameraId
                 val facing = c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
-                    ?: continue@runCatching
+                    ?: return@runCatching
                 val focalLengths = c2.getCameraCharacteristic(
                     CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS
                 )
