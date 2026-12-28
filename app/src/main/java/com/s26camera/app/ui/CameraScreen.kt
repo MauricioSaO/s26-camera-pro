@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
@@ -83,6 +84,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.s26camera.app.camera.CameraAspectRatio
 import com.s26camera.app.camera.CameraController
 import com.s26camera.app.camera.CaptureMode
+import com.s26camera.app.camera.PhotoResolutionOption
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
@@ -101,6 +103,7 @@ fun CameraScreen(controller: CameraController) {
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var showEvSlider by remember { mutableStateOf(false) }
     var showZoomRuler by remember { mutableStateOf(false) }
+    var showResolutionPopup by remember { mutableStateOf(false) }
     var showMorePanel by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var tiltDegrees by remember { mutableFloatStateOf(0f) }
@@ -183,8 +186,9 @@ fun CameraScreen(controller: CameraController) {
                 }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
-                        if (showMorePanel) {
+                        if (showMorePanel || showResolutionPopup) {
                             showMorePanel = false
+                            showResolutionPopup = false
                             return@detectTapGestures
                         }
                         focusPoint = offset
@@ -281,121 +285,164 @@ fun CameraScreen(controller: CameraController) {
             }
         }
 
-        // Top Bar (One UI style: telemetry on left, clean icons on right)
-        Row(
+        // Top Bar + Floating One UI "50M | 24M | 12M" Resolution Pill
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .statusBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val badge = buildString {
-                if (uiState.activeResolutionLabel.isNotEmpty()) {
-                    append(uiState.activeResolutionLabel)
-                    append(" • ")
-                }
-                append(if (uiState.isZslActive) "ZSL" else uiState.activeExtensionLabel)
-                if (uiState.isUltraHdrActive) append(" • U-HDR")
-                uiState.lastCaptureLatencyMs?.let { append(" • ${it}ms") }
-            }
-            Box(
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = badge,
-                    color = Color(0xFFFFD60A),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!uiState.isFrontCamera && !uiState.captureMode.isVideoMode) {
+                val badge = buildString {
+                    if (uiState.activeResolutionLabel.isNotEmpty()) {
+                        append(uiState.activeResolutionLabel)
+                        append(" • ")
+                    }
+                    append(if (uiState.isZslActive) "ZSL" else uiState.activeExtensionLabel)
+                    if (uiState.isUltraHdrActive) append(" • U-HDR")
+                    uiState.lastCaptureLatencyMs?.let { append(" • ${it}ms") }
+                }
+                Box(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        color = Color(0xFFFFD60A),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!uiState.isFrontCamera && !uiState.captureMode.isVideoMode) {
+                        IconButton(
+                            onClick = { controller.cycleFlashMode() },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            val icon = when (uiState.flashMode) {
+                                ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
+                                ImageCapture.FLASH_MODE_AUTO -> Icons.Default.FlashAuto
+                                else -> Icons.Default.FlashOff
+                            }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = "Flash",
+                                tint = if (uiState.flashMode == ImageCapture.FLASH_MODE_OFF) Color.White
+                                else Color(0xFFFFD60A),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // Resolution button (opens 50M | 24M | 12M One UI floating pill)
+                    if (!uiState.captureMode.isVideoMode) {
+                        Text(
+                            text = settings.photoResolution.label,
+                            color = if (showResolutionPopup) Color(0xFFFFD60A) else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showResolutionPopup = !showResolutionPopup }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        text = settings.aspectRatio.label,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable { controller.cycleAspectRatio() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+
+                    if (!uiState.captureMode.isVideoMode) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { controller.cycleTimer() }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Timer,
+                                contentDescription = "Timer",
+                                tint = if (settings.timerSeconds > 0) Color(0xFFFFD60A) else Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            if (settings.timerSeconds > 0) {
+                                Text(
+                                    text = "${settings.timerSeconds}s",
+                                    color = Color(0xFFFFD60A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
                     IconButton(
-                        onClick = { controller.cycleFlashMode() },
+                        onClick = { showSettingsSheet = true },
                         modifier = Modifier.size(32.dp)
                     ) {
-                        val icon = when (uiState.flashMode) {
-                            ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
-                            ImageCapture.FLASH_MODE_AUTO -> Icons.Default.FlashAuto
-                            else -> Icons.Default.FlashOff
-                        }
                         Icon(
-                            imageVector = icon,
-                            contentDescription = "Flash",
-                            tint = if (uiState.flashMode == ImageCapture.FLASH_MODE_OFF) Color.White
-                            else Color(0xFFFFD60A),
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Configurações",
+                            tint = Color.White,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
+            }
 
-                if (!uiState.captureMode.isVideoMode) {
-                    Text(
-                        text = settings.photoResolution.label,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { controller.cyclePhotoResolution() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-                }
-
-                Text(
-                    text = settings.aspectRatio.label,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+            // One UI Floating Pill: "50M   24M   12M"
+            AnimatedVisibility(
+                visible = showResolutionPopup && !uiState.captureMode.isVideoMode,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .clickable { controller.cycleAspectRatio() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-
-                if (!uiState.captureMode.isVideoMode) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { controller.cycleTimer() }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Timer,
-                            contentDescription = "Timer",
-                            tint = if (settings.timerSeconds > 0) Color(0xFFFFD60A) else Color.White,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        if (settings.timerSeconds > 0) {
-                            Text(
-                                text = "${settings.timerSeconds}s",
-                                color = Color(0xFFFFD60A),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = { showSettingsSheet = true },
-                    modifier = Modifier.size(32.dp)
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xFF232329).copy(alpha = 0.88f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(26.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Configurações",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    PhotoResolutionOption.entries.forEach { option ->
+                        val selected = settings.photoResolution == option
+                        Text(
+                            text = option.label,
+                            color = if (selected) Color(0xFFFFD60A) else Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    controller.setPhotoResolution(option)
+                                    showResolutionPopup = false
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }
@@ -408,7 +455,7 @@ fun CameraScreen(controller: CameraController) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 52.dp)
+                    .padding(top = 56.dp)
                     .background(Color(0xFFD32F2F), RoundedCornerShape(16.dp))
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
@@ -430,7 +477,6 @@ fun CameraScreen(controller: CameraController) {
                 .padding(bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Floating MAIS Panel
             AnimatedVisibility(
                 visible = showMorePanel,
                 enter = fadeIn() + slideInVertically { it / 2 },
@@ -444,7 +490,6 @@ fun CameraScreen(controller: CameraController) {
                 )
             }
 
-            // EV Slider on Tap-to-Focus
             AnimatedVisibility(visible = showEvSlider && uiState.evMax > uiState.evMin) {
                 Row(
                     modifier = Modifier
@@ -474,7 +519,6 @@ fun CameraScreen(controller: CameraController) {
                 }
             }
 
-            // Pro Manual Controls Bar (only in PRO / VÍDEO PRO)
             AnimatedVisibility(
                 visible = uiState.captureMode == CaptureMode.PRO ||
                     uiState.captureMode == CaptureMode.PRO_VIDEO
@@ -491,7 +535,6 @@ fun CameraScreen(controller: CameraController) {
                 )
             }
 
-            // One UI Translucent Zoom Ruler
             AnimatedVisibility(visible = showZoomRuler) {
                 OneUiZoomRuler(
                     currentZoom = uiState.targetZoom,
@@ -503,41 +546,85 @@ fun CameraScreen(controller: CameraController) {
                 )
             }
 
-            // Lens / Zoom Preset Pills
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // One UI Lens Bar: compact frosted capsule ("0.6×  1  2  3") + quick settings "::" button
+            val visiblePresets = remember(uiState.lensPresets, showZoomRuler) {
+                if (showZoomRuler) {
+                    uiState.lensPresets
+                } else {
+                    uiState.lensPresets.filter { !it.isExpandedOnly }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
             ) {
-                uiState.lensPresets.forEach { preset ->
-                    val isSelected = abs(uiState.targetZoom - preset.zoomRatio) < 0.14f
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSelected) Color.White.copy(alpha = 0.24f)
-                                else Color.Black.copy(alpha = 0.35f)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF1F1F24).copy(alpha = 0.72f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    visiblePresets.forEach { preset ->
+                        val isSelected = abs(uiState.targetZoom - preset.displayZoom) < 0.12f
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) Color.Black.copy(alpha = 0.55f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isSelected) {
+                                        showZoomRuler = !showZoomRuler
+                                    } else {
+                                        controller.selectLensPreset(preset)
+                                    }
+                                }
+                                .padding(
+                                    horizontal = if (isSelected) 10.dp else 9.dp,
+                                    vertical = 6.dp
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isSelected && !showZoomRuler) preset.selectedLabel else preset.label,
+                                color = if (isSelected && showZoomRuler) Color(0xFFFFD60A) else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                             )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                controller.applyZoom(preset.zoomRatio)
-                                showZoomRuler = true
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = preset.label,
-                            color = if (isSelected) Color(0xFFFFD60A) else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        }
                     }
+                }
+
+                // Four-dots quick menu button on the right (matching One UI 8.5/9 layout)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1F1F24).copy(alpha = 0.72f))
+                        .clickable { showResolutionPopup = !showResolutionPopup },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GridView,
+                        contentDescription = "Controles rápidos",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Shutter Row (Real Thumbnail | Shutter | Switch Camera)
+            // Shutter Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -545,7 +632,6 @@ fun CameraScreen(controller: CameraController) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Real Photo Thumbnail
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -584,7 +670,6 @@ fun CameraScreen(controller: CameraController) {
                     }
                 }
 
-                // Shutter / Record Button (clean One UI solid white circle)
                 Box(
                     modifier = Modifier
                         .size(74.dp)
@@ -615,7 +700,6 @@ fun CameraScreen(controller: CameraController) {
                     )
                 }
 
-                // Switch Front / Rear Camera
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -635,7 +719,7 @@ fun CameraScreen(controller: CameraController) {
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // One UI Bottom Mode Strip: RETRATO | FOTO | VÍDEO | MAIS
+            // Bottom Mode Strip: RETRATO | FOTO | VÍDEO | MAIS
             Row(
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically

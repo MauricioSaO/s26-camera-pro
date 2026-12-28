@@ -56,20 +56,23 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.atan
 
 data class CameraUiState(
-    val isFrontCamera: Boolean = true,
+    val isFrontCamera: Boolean = false,
+    val activeCameraId: String? = null,
     val captureMode: CaptureMode = CaptureMode.PHOTO,
     val settings: CameraSettings = CameraSettings(),
     val proSettings: ProManualSettings = ProManualSettings(),
     val isoMin: Int = 50,
     val isoMax: Int = 3200,
-    val shutterMinNs: Long = 125_000L,      // 1/8000s
-    val shutterMaxNs: Long = 500_000_000L,  // 0.5s
+    val shutterMinNs: Long = 125_000L,
+    val shutterMaxNs: Long = 500_000_000L,
     val minFocusDistance: Float = 0f,
     val targetZoom: Float = 1.0f,
-    val minZoom: Float = 1.0f,
-    val maxZoom: Float = 6.0f,
+    val minZoom: Float = 0.6f,
+    val maxZoom: Float = 30.0f,
     val hardwareMaxZoom: Float = 1.0f,
     val softwareZoomScale: Float = 1.0f,
     val lensPresets: List<LensPreset> = emptyList(),
@@ -92,6 +95,14 @@ data class CameraUiState(
     val errorMessage: String? = null
 )
 
+private data class DiscoveredCamera(
+    val cameraId: String,
+    val lensFacing: Int,
+    val fovScore: Float,
+    val minZoomRatio: Float,
+    val maxZoomRatio: Float
+)
+
 class CameraController(
     private val context: Context,
     private val scope: CoroutineScope
@@ -110,6 +121,12 @@ class CameraController(
     private var lifecycleOwnerRef: LifecycleOwner? = null
     private var timerJob: Job? = null
 
+    private var discoveredBackCameras: List<DiscoveredCamera> = emptyList()
+    private var discoveredFrontCameras: List<DiscoveredCamera> = emptyList()
+    private var primaryBackCameraId: String? = null
+    private var ultraWideBackCameraId: String? = null
+    private var telephotoBackCameraId: String? = null
+
     fun bindCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         lifecycleOwnerRef = lifecycleOwner
         previewViewRef = previewView
@@ -118,6 +135,7 @@ class CameraController(
         providerFuture.addListener({
             val provider = providerFuture.get()
             cameraProvider = provider
+            discoverPhysicalAndLogicalCameras(provider)
 
             val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
             extFuture.addListener({
@@ -127,8 +145,101 @@ class CameraController(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    @OptIn(ExperimentalZeroShutterLag::class)
-    private fun rebindUseCases() {
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun discoverPhysicalAndLogicalCameras(provider: ProcessCameraProvider) {
+        val backList = mutableListOf<DiscoveredCamera>()
+        val frontList = mutableListOf<DiscoveredCamera>()
+
+        for (info in provider.availableCameraInfos) {
+            runCatching {
+                val c2 = Camera2CameraInfo.from(info)
+                val id = c2.cameraId
+                val facing = c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
+                    ?: continue@runCatching
+                val focalLengths = c2.getCameraCharacteristic(
+                    CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS
+                )
+                val sensorSize = c2.getCameraCharacteristic(
+                    CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE
+                )
+                val focal = focalLengths?.firstOrNull() ?: 4.0f
+                val sensorW = sensorSize?.width ?: 5.6f
+                // Larger fovScore = wider field of view (e.g. 0.6x Ultra-Wide > 1x Wide > 3x Tele)
+                val fov = 2f * atan((sensorW / (2f * focal)).toDouble()).toFloat()
+
+                val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                } else {
+                    null
+                }
+                val minZ = zoomRange?.lower ?: (info.zoomState.value?.minZoomRatio ?: 1.0f)
+                val maxZ = zoomRange?.upper ?: (info.zoomState.value?.maxZoomRatio ?: 8.0f)
+
+                val entry = DiscoveredCamera(
+                    cameraId = id,
+                    lensFacing = facing,
+                    fovScore = fov,
+                    minZoomRatio = minZ,
+                    maxZoomRatio = maxZ
+                )
+                if (facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    backList.add(entry)
+                } else if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    frontList.add(entry)
+                }
+            }
+        }
+
+        discoveredBackCameras = backList
+        discoveredFrontCameras = frontList
+
+        // On Samsung S-series, cameraId "0" is main 1x Wide (or logical multi-camera),
+        // cameraId "2" is often standalone 0.6x Ultra-Wide if minZoomRatio on "0" >= 1.0f.
+        val mainBack = backList.firstOrNull { it.cameraId == "0" } ?: backList.firstOrNull()
+        primaryBackCameraId = mainBack?.cameraId
+
+        if (mainBack != null) {
+            // Check if a wider standalone rear camera exists (e.g. 0.6x Ultra-Wide)
+            ultraWideBackCameraId = backList
+                .filter { it.cameraId != mainBack.cameraId && it.fovScore > mainBack.fovScore * 1.12f }
+                .maxByOrNull { it.fovScore }
+                ?.cameraId
+
+            // Check if a narrower standalone rear camera exists (e.g. 3x Telephoto)
+            telephotoBackCameraId = backList
+                .filter { it.cameraId != mainBack.cameraId && it.fovScore < mainBack.fovScore * 0.72f }
+                .minByOrNull { it.fovScore }
+                ?.cameraId
+        }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun buildSelectorForCameraId(targetId: String?, isFront: Boolean): CameraSelector {
+        val fallback = if (isFront) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        if (targetId == null) return fallback
+
+        return CameraSelector.Builder()
+            .requireLensFacing(
+                if (isFront) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+            )
+            .addCameraFilter { infos ->
+                val matched = infos.filter { info ->
+                    runCatching { Camera2CameraInfo.from(info).cameraId == targetId }.getOrDefault(false)
+                }
+                matched.ifEmpty { infos }
+            }
+            .build()
+    }
+
+    @OptIn(ExperimentalZeroShutterLag::class, ExperimentalCamera2Interop::class)
+    private fun rebindUseCases(
+        requestedDisplayZoom: Float? = null,
+        requestedCameraZoomRatio: Float? = null
+    ) {
         val provider = cameraProvider ?: return
         val lifecycleOwner = lifecycleOwnerRef ?: return
         val previewView = previewViewRef ?: return
@@ -136,15 +247,20 @@ class CameraController(
         val state = _uiState.value
         val settings = state.settings
 
-        val baseSelector = if (state.isFrontCamera) {
-            CameraSelector.DEFAULT_FRONT_CAMERA
+        val chosenCameraId = if (state.isFrontCamera) {
+            state.activeCameraId ?: discoveredFrontCameras.firstOrNull()?.cameraId
         } else {
-            CameraSelector.DEFAULT_BACK_CAMERA
+            state.activeCameraId ?: primaryBackCameraId
         }
+
+        val baseSelector = buildSelectorForCameraId(chosenCameraId, state.isFrontCamera)
 
         val desiredExt = settings.resolveExtensionMode(state.captureMode)
         val extMgr = extensionsManager
-        val useExtension = desiredExt != ExtensionMode.NONE &&
+        // When user explicitly selects 50M, skip Vendor Extension if it forces 12MP binning
+        val allowExtensionForRes = settings.photoResolution != PhotoResolutionOption.RES_50M
+        val useExtension = allowExtensionForRes &&
+            desiredExt != ExtensionMode.NONE &&
             extMgr != null &&
             runCatching { extMgr.isExtensionAvailable(baseSelector, desiredExt) }.getOrDefault(false)
 
@@ -171,16 +287,23 @@ class CameraController(
         }
 
         val resStrategy = when (settings.photoResolution) {
-            PhotoResolutionOption.STANDARD_12M -> ResolutionStrategy(
+            PhotoResolutionOption.RES_12M -> ResolutionStrategy(
                 Size(4000, 3000),
                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
             )
-            PhotoResolutionOption.MAX_SENSOR -> ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
+            PhotoResolutionOption.RES_24M -> ResolutionStrategy(
+                Size(5712, 4284),
+                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+            )
+            PhotoResolutionOption.RES_50M -> ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
         }
 
         val captureResSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(aspectStrategy)
             .setResolutionStrategy(resStrategy)
+            .setAllowedResolutionMode(
+                ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
+            )
             .build()
 
         val previewResSelector = ResolutionSelector.Builder()
@@ -255,11 +378,6 @@ class CameraController(
                 capture
             )
 
-            val resLabel = capture.resolutionInfo?.resolution?.let { size ->
-                val mp = (size.width * size.height) / 1_000_000f
-                String.format(Locale.US, "%.0fMP", mp)
-            } ?: ""
-
             val rawNotice = if (state.captureMode == CaptureMode.RAW && !wantRaw) {
                 "RAW DNG indisponível nesta lente (usando JPEG)"
             } else {
@@ -268,11 +386,12 @@ class CameraController(
 
             _uiState.update {
                 it.copy(
+                    activeCameraId = chosenCameraId,
                     isZslActive = useZsl,
                     isUltraHdrActive = useUltraHdr,
                     isRawActive = wantRaw,
                     activeExtensionLabel = if (wantRaw) "RAW DNG" else extLabel,
-                    activeResolutionLabel = resLabel,
+                    activeResolutionLabel = settings.photoResolution.label,
                     errorMessage = rawNotice
                 )
             }
@@ -310,6 +429,7 @@ class CameraController(
             val prefix = if (state.captureMode == CaptureMode.PRO_VIDEO) "PRO • " else ""
             _uiState.update {
                 it.copy(
+                    activeCameraId = chosenCameraId,
                     isZslActive = false,
                     isUltraHdrActive = false,
                     isRawActive = false,
@@ -320,50 +440,81 @@ class CameraController(
             }
         }
 
-        configureHardwareCapabilities()
+        configureHardwareCapabilities(
+            initialDisplayZoom = requestedDisplayZoom,
+            initialCameraZoomRatio = requestedCameraZoomRatio
+        )
         if (state.captureMode == CaptureMode.PRO || state.captureMode == CaptureMode.PRO_VIDEO) {
             applyProManualSettings(state.proSettings)
         }
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun configureHardwareCapabilities() {
+    private fun configureHardwareCapabilities(
+        initialDisplayZoom: Float? = null,
+        initialCameraZoomRatio: Float? = null
+    ) {
         val cam = camera ?: return
         val zoomState = cam.cameraInfo.zoomState.value
         val hwMin = zoomState?.minZoomRatio ?: 1.0f
         val hwMax = zoomState?.maxZoomRatio ?: 1.0f
 
         val isFront = _uiState.value.isFrontCamera
-        val effectiveMax = if (isFront) {
+        val mainBack = discoveredBackCameras.firstOrNull { it.cameraId == primaryBackCameraId }
+        val mainMinZoom = mainBack?.minZoomRatio ?: hwMin
+        val hasLogicalUltraWide = !isFront && mainMinZoom < 0.85f
+        val hasSeparateUltraWide = !isFront && !hasLogicalUltraWide && ultraWideBackCameraId != null
+        val hasSeparateTele = !isFront && telephotoBackCameraId != null && (mainBack?.maxZoomRatio ?: hwMax) < 3.0f
+
+        val uiMinZoom = when {
+            isFront -> minOf(hwMin, 1.0f)
+            hasLogicalUltraWide -> mainMinZoom
+            hasSeparateUltraWide -> 0.6f
+            else -> minOf(hwMin, 0.6f)
+        }
+
+        val uiMaxZoom = if (isFront) {
             maxOf(hwMax, 6.0f)
         } else {
             maxOf(hwMax, 30.0f)
         }
 
-        val presets = buildList {
-            if (isFront) {
-                if (hwMin < 0.9f) add(LensPreset(hwMin, String.format(Locale.US, "%.1f", hwMin)))
-                add(LensPreset(1.0f, "1"))
-                add(LensPreset(1.5f, "1.5"))
-                add(LensPreset(2.0f, "2"))
-                add(LensPreset(3.0f, "3"))
-                add(LensPreset(4.0f, "4"))
-            } else {
-                if (hwMin <= 0.7f) add(LensPreset(hwMin, ".6"))
-                add(LensPreset(1.0f, "1"))
-                add(LensPreset(2.0f, "2"))
-                if (effectiveMax >= 3.0f) add(LensPreset(3.0f, "3"))
-                if (effectiveMax >= 10.0f) add(LensPreset(10.0f, "10"))
-                if (effectiveMax >= 20.0f) add(LensPreset(20.0f, "20"))
-                if (effectiveMax >= 30.0f) add(LensPreset(30.0f, "30"))
+        // Always show all 3 rear optical models + 2x optical-quality crop on S26+ (0.6x | 1 | 2 | 3)
+        // plus extended 10 / 20 / 30 when zoom ruler is open, matching Samsung One UI!
+        val presets = if (isFront) {
+            buildList {
+                if (hwMin < 0.9f) {
+                    val lbl = String.format(Locale.US, "%.1f", hwMin)
+                    add(LensPreset("front_wide", hwMin, lbl, "${lbl}×", cameraZoomRatio = hwMin))
+                }
+                add(LensPreset("front_1x", 1.0f, "1", "1×", cameraZoomRatio = 1.0f))
+                add(LensPreset("front_1_5x", 1.5f, "1.5", "1.5×", cameraZoomRatio = 1.5f))
+                add(LensPreset("front_2x", 2.0f, "2", "2×", cameraZoomRatio = 2.0f))
+                add(LensPreset("front_3x", 3.0f, "3", "3×", cameraZoomRatio = 3.0f))
+                add(LensPreset("front_4x", 4.0f, "4", "4×", cameraZoomRatio = 4.0f, isExpandedOnly = true))
+                add(LensPreset("front_6x", 6.0f, "6", "6×", cameraZoomRatio = 6.0f, isExpandedOnly = true))
             }
+        } else {
+            val uwZoomRatio = if (hasLogicalUltraWide) mainMinZoom else 1.0f
+            val uwCamId = if (hasSeparateUltraWide) ultraWideBackCameraId else primaryBackCameraId
+            val teleCamId = if (hasSeparateTele) telephotoBackCameraId else primaryBackCameraId
+            val teleZoomRatio = if (hasSeparateTele) 1.0f else 3.0f
+
+            listOf(
+                LensPreset("rear_0_6x", 0.6f, ".6", "0.6×", cameraId = uwCamId, cameraZoomRatio = uwZoomRatio),
+                LensPreset("rear_1x", 1.0f, "1", "1×", cameraId = primaryBackCameraId, cameraZoomRatio = 1.0f),
+                LensPreset("rear_2x", 2.0f, "2", "2×", cameraId = primaryBackCameraId, cameraZoomRatio = 2.0f),
+                LensPreset("rear_3x", 3.0f, "3", "3×", cameraId = teleCamId, cameraZoomRatio = teleZoomRatio),
+                LensPreset("rear_10x", 10.0f, "10", "10×", cameraId = teleCamId, cameraZoomRatio = if (hasSeparateTele) 3.33f else 10.0f, isExpandedOnly = true),
+                LensPreset("rear_20x", 20.0f, "20", "20×", cameraId = teleCamId, cameraZoomRatio = if (hasSeparateTele) 6.66f else 20.0f, isExpandedOnly = true),
+                LensPreset("rear_30x", 30.0f, "30", "30×", cameraId = teleCamId, cameraZoomRatio = if (hasSeparateTele) 10.0f else 30.0f, isExpandedOnly = true)
+            )
         }
 
         val expState = cam.cameraInfo.exposureState
         val evRange = expState.exposureCompensationRange
         val evStep = expState.exposureCompensationStep.toFloat()
 
-        // Query Camera2 manual ISO / Shutter / Focus limits
         var isoMin = 50
         var isoMax = 3200
         var shutterMinNs = 125_000L
@@ -385,12 +536,15 @@ class CameraController(
             }
         }
 
+        val targetDispZoom = initialDisplayZoom ?: 1.0f
+        val targetCamRatio = initialCameraZoomRatio ?: targetDispZoom.coerceIn(hwMin, hwMax)
+
         _uiState.update {
             it.copy(
-                minZoom = hwMin,
-                maxZoom = effectiveMax,
+                minZoom = uiMinZoom,
+                maxZoom = uiMaxZoom,
                 hardwareMaxZoom = hwMax,
-                targetZoom = 1.0f.coerceIn(hwMin, effectiveMax),
+                targetZoom = targetDispZoom,
                 softwareZoomScale = 1.0f,
                 lensPresets = presets,
                 evIndex = 0,
@@ -404,7 +558,89 @@ class CameraController(
                 minFocusDistance = minFocusDist
             )
         }
-        applyZoom(1.0f)
+        applyCameraZoomInternal(displayZoom = targetDispZoom, cameraZoomRequest = targetCamRatio)
+    }
+
+    fun selectLensPreset(preset: LensPreset) {
+        val state = _uiState.value
+        val targetCamId = preset.cameraId
+        if (!state.isFrontCamera && targetCamId != null && targetCamId != state.activeCameraId) {
+            _uiState.update { it.copy(activeCameraId = targetCamId, targetZoom = preset.displayZoom) }
+            rebindUseCases(
+                requestedDisplayZoom = preset.displayZoom,
+                requestedCameraZoomRatio = preset.cameraZoomRatio
+            )
+            return
+        }
+        applyCameraZoomInternal(
+            displayZoom = preset.displayZoom,
+            cameraZoomRequest = preset.cameraZoomRatio
+        )
+    }
+
+    fun applyZoom(requestedDisplayZoom: Float) {
+        val state = _uiState.value
+        val clampedDisplay = requestedDisplayZoom.coerceIn(state.minZoom, state.maxZoom)
+
+        if (!state.isFrontCamera) {
+            // Auto lens-switch between separate Ultra-Wide (cameraId 2) and Main/Tele (cameraId 0)
+            // when crossing 0.95x threshold on Samsung HALs that split Ultra-Wide into its own logical ID
+            val uwPreset = state.lensPresets.firstOrNull { it.displayZoom < 0.8f }
+            val mainCamId = primaryBackCameraId
+            if (uwPreset?.cameraId != null && mainCamId != null && uwPreset.cameraId != mainCamId) {
+                if (clampedDisplay < 0.92f && state.activeCameraId != uwPreset.cameraId) {
+                    _uiState.update { it.copy(activeCameraId = uwPreset.cameraId, targetZoom = clampedDisplay) }
+                    rebindUseCases(
+                        requestedDisplayZoom = clampedDisplay,
+                        requestedCameraZoomRatio = (clampedDisplay / 0.6f).coerceAtLeast(1.0f)
+                    )
+                    return
+                } else if (clampedDisplay >= 0.98f && state.activeCameraId == uwPreset.cameraId) {
+                    _uiState.update { it.copy(activeCameraId = mainCamId, targetZoom = clampedDisplay) }
+                    rebindUseCases(
+                        requestedDisplayZoom = clampedDisplay,
+                        requestedCameraZoomRatio = clampedDisplay
+                    )
+                    return
+                }
+            }
+
+            // If currently on standalone 0.6x lens, map 0.6x..0.92x -> 1.0x..1.53x camera zoom
+            if (uwPreset?.cameraId != null &&
+                uwPreset.cameraId != mainCamId &&
+                state.activeCameraId == uwPreset.cameraId
+            ) {
+                val mappedRatio = (clampedDisplay / 0.6f).coerceAtLeast(1.0f)
+                applyCameraZoomInternal(displayZoom = clampedDisplay, cameraZoomRequest = mappedRatio)
+                return
+            }
+        }
+
+        applyCameraZoomInternal(displayZoom = clampedDisplay, cameraZoomRequest = clampedDisplay)
+    }
+
+    private fun applyCameraZoomInternal(displayZoom: Float, cameraZoomRequest: Float) {
+        val cam = camera ?: return
+        val zoomState = cam.cameraInfo.zoomState.value
+        val hwMin = zoomState?.minZoomRatio ?: 1.0f
+        val hwMax = zoomState?.maxZoomRatio ?: _uiState.value.hardwareMaxZoom
+
+        val hwZoom = cameraZoomRequest.coerceIn(hwMin, hwMax)
+        cam.cameraControl.setZoomRatio(hwZoom)
+
+        val swScale = if (cameraZoomRequest > hwMax && hwMax > 0f) {
+            cameraZoomRequest / hwMax
+        } else {
+            1.0f
+        }
+
+        _uiState.update {
+            it.copy(
+                targetZoom = displayZoom,
+                hardwareMaxZoom = hwMax,
+                softwareZoomScale = swScale
+            )
+        }
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -463,28 +699,6 @@ class CameraController(
         c2Control.setCaptureRequestOptions(builder.build())
     }
 
-    fun applyZoom(requestedZoom: Float) {
-        val cam = camera ?: return
-        val state = _uiState.value
-        val clamped = requestedZoom.coerceIn(state.minZoom, state.maxZoom)
-
-        val hwZoom = clamped.coerceAtMost(state.hardwareMaxZoom)
-        cam.cameraControl.setZoomRatio(hwZoom)
-
-        val swScale = if (clamped > state.hardwareMaxZoom && state.hardwareMaxZoom > 0f) {
-            clamped / state.hardwareMaxZoom
-        } else {
-            1.0f
-        }
-
-        _uiState.update {
-            it.copy(
-                targetZoom = clamped,
-                softwareZoomScale = swScale
-            )
-        }
-    }
-
     fun setExposureCompensation(index: Int) {
         val cam = camera ?: return
         val clamped = index.coerceIn(_uiState.value.evMin, _uiState.value.evMax)
@@ -494,7 +708,13 @@ class CameraController(
 
     fun toggleCamera() {
         if (_uiState.value.isRecording) return
-        _uiState.update { it.copy(isFrontCamera = !it.isFrontCamera) }
+        _uiState.update {
+            val nextFront = !it.isFrontCamera
+            it.copy(
+                isFrontCamera = nextFront,
+                activeCameraId = if (nextFront) discoveredFrontCameras.firstOrNull()?.cameraId else primaryBackCameraId
+            )
+        }
         rebindUseCases()
     }
 
@@ -504,12 +724,9 @@ class CameraController(
         rebindUseCases()
     }
 
-    fun cyclePhotoResolution() {
-        val next = when (_uiState.value.settings.photoResolution) {
-            PhotoResolutionOption.STANDARD_12M -> PhotoResolutionOption.MAX_SENSOR
-            PhotoResolutionOption.MAX_SENSOR -> PhotoResolutionOption.STANDARD_12M
-        }
-        updateSettings({ it.copy(photoResolution = next) }, needsRebind = true)
+    fun setPhotoResolution(option: PhotoResolutionOption) {
+        if (_uiState.value.settings.photoResolution == option) return
+        updateSettings({ it.copy(photoResolution = option) }, needsRebind = true)
     }
 
     fun updateSettings(transform: (CameraSettings) -> CameraSettings, needsRebind: Boolean = true) {
@@ -619,6 +836,7 @@ class CameraController(
         val swScale = state.softwareZoomScale
         val shouldMirror = state.isFrontCamera && state.settings.mirrorFrontCamera
         val ratio = state.settings.aspectRatio
+        val resOption = state.settings.photoResolution
         val quality = state.settings.jpegQuality
 
         capture.takePicture(
@@ -633,6 +851,7 @@ class CameraController(
                             softwareZoomScale = swScale,
                             mirrorHorizontally = shouldMirror,
                             aspectRatio = ratio,
+                            photoResolution = resOption,
                             jpegQuality = quality
                         )
                         _uiState.update {
@@ -640,6 +859,7 @@ class CameraController(
                                 lastCapturedUri = result.uri ?: it.lastCapturedUri,
                                 lastCapturedThumbnail = result.thumbnail ?: it.lastCapturedThumbnail,
                                 lastCaptureLatencyMs = captureElapsed,
+                                activeResolutionLabel = result.finalMegapixelsLabel ?: it.activeResolutionLabel,
                                 errorMessage = null
                             )
                         }

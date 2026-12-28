@@ -105,7 +105,7 @@ fun SettingsSheet(
             ) {
                 PhotoResolutionOption.entries.forEach { res ->
                     PillOption(
-                        label = if (res == PhotoResolutionOption.STANDARD_12M) "12M (Rápido)" else "MAX (Sensor)",
+                        label = res.label,
                         selected = settings.photoResolution == res,
                         modifier = Modifier.weight(1f),
                         onClick = {

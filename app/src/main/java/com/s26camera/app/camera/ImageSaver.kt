@@ -15,10 +15,13 @@ import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 data class SavedPhotoResult(
     val uri: Uri?,
-    val thumbnail: Bitmap?
+    val thumbnail: Bitmap?,
+    val finalMegapixelsLabel: String? = null
 )
 
 object ImageSaver {
@@ -29,6 +32,7 @@ object ImageSaver {
         softwareZoomScale: Float,
         mirrorHorizontally: Boolean,
         aspectRatio: CameraAspectRatio,
+        photoResolution: PhotoResolutionOption,
         jpegQuality: Int
     ): SavedPhotoResult {
         return try {
@@ -36,9 +40,26 @@ object ImageSaver {
             val rawBytes = ByteArray(buffer.remaining())
             buffer.get(rawBytes)
 
+            val origPixels = imageProxy.width.toLong() * imageProxy.height.toLong()
             val needsSquareCrop = aspectRatio == CameraAspectRatio.RATIO_1_1
-            val needsTransform = softwareZoomScale > 1.01f || mirrorHorizontally || needsSquareCrop
+
+            // Check if user selected 24M or 12M while sensor delivered higher (e.g. 50MP),
+            // or selected 24M/50M when HAL capped third-party apps at 12MP.
+            val targetPixels = photoResolution.targetPixels.toLong()
+            val needsResize = when (photoResolution) {
+                PhotoResolutionOption.RES_12M -> origPixels > 15_000_000L
+                PhotoResolutionOption.RES_24M -> origPixels > 27_000_000L || origPixels in 10_000_000L..20_000_000L
+                PhotoResolutionOption.RES_50M -> origPixels in 10_000_000L..42_000_000L
+            }
+
+            val needsTransform = softwareZoomScale > 1.01f ||
+                mirrorHorizontally ||
+                needsSquareCrop ||
+                needsResize
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+
+            var outWidth = imageProxy.width
+            var outHeight = imageProxy.height
 
             val finalBytes: ByteArray = if (!needsTransform) {
                 rawBytes
@@ -81,7 +102,7 @@ object ImageSaver {
                     oriented
                 }
 
-                val finalBitmap = if (needsSquareCrop && zoomed.width != zoomed.height) {
+                val aspectCropped = if (needsSquareCrop && zoomed.width != zoomed.height) {
                     val side = min(zoomed.width, zoomed.height)
                     val left = ((zoomed.width - side) / 2).coerceAtLeast(0)
                     val top = ((zoomed.height - side) / 2).coerceAtLeast(0)
@@ -92,15 +113,36 @@ object ImageSaver {
                     zoomed
                 }
 
+                val curPixels = aspectCropped.width.toLong() * aspectCropped.height.toLong()
+                val finalBitmap = if (needsResize && curPixels > 0L && softwareZoomScale <= 1.05f) {
+                    val scale = sqrt(targetPixels.toDouble() / curPixels.toDouble())
+                        .coerceIn(0.45, 2.05)
+                    if (kotlin.math.abs(scale - 1.0) > 0.06) {
+                        val targetW = (aspectCropped.width * scale).roundToInt().coerceAtLeast(1)
+                        val targetH = (aspectCropped.height * scale).roundToInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(aspectCropped, targetW, targetH, true).also {
+                            if (it !== aspectCropped) aspectCropped.recycle()
+                        }
+                    } else {
+                        aspectCropped
+                    }
+                } else {
+                    aspectCropped
+                }
+
+                outWidth = finalBitmap.width
+                outHeight = finalBitmap.height
+
                 val out = ByteArrayOutputStream()
                 finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(80, 100), out)
                 finalBitmap.recycle()
                 out.toByteArray()
             }
 
+            val mpLabel = String.format(Locale.US, "%.0fM", (outWidth.toLong() * outHeight.toLong()) / 1_000_000f)
             val uri = writeJpegToMediaStore(context, finalBytes)
             val thumb = decodeThumbnail(finalBytes, rotationDegrees, mirrorHorizontally, needsTransform)
-            SavedPhotoResult(uri, thumb)
+            SavedPhotoResult(uri, thumb, mpLabel)
         } finally {
             imageProxy.close()
         }

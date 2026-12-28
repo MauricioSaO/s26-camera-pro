@@ -27,9 +27,10 @@ enum class CapturePriority(val label: String, val subtitle: String) {
     SPEED("Velocidade (ZSL)", "Disparo instantâneo com menor atraso")
 }
 
-enum class PhotoResolutionOption(val label: String) {
-    STANDARD_12M("12M"),
-    MAX_SENSOR("MAX")
+enum class PhotoResolutionOption(val label: String, val targetPixels: Int) {
+    RES_50M("50M", 50_000_000),
+    RES_24M("24M", 24_000_000),
+    RES_12M("12M", 12_000_000)
 }
 
 enum class VideoResolutionOption(val label: String) {
@@ -49,7 +50,7 @@ data class ProManualSettings(
 data class CameraSettings(
     val aspectRatio: CameraAspectRatio = CameraAspectRatio.RATIO_3_4,
     val capturePriority: CapturePriority = CapturePriority.MAX_QUALITY,
-    val photoResolution: PhotoResolutionOption = PhotoResolutionOption.MAX_SENSOR,
+    val photoResolution: PhotoResolutionOption = PhotoResolutionOption.RES_24M,
     val enableHdrExtension: Boolean = true,
     val enableUltraHdr: Boolean = true,
     val jpegQuality: Int = 98,
@@ -76,6 +77,11 @@ data class CameraSettings(
 }
 
 data class LensPreset(
-    val zoomRatio: Float,
-    val label: String
+    val id: String,
+    val displayZoom: Float,
+    val label: String,
+    val selectedLabel: String = "${label}×",
+    val cameraId: String? = null,
+    val cameraZoomRatio: Float = displayZoom,
+    val isExpandedOnly: Boolean = false
 )
