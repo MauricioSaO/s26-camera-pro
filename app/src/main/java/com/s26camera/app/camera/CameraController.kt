@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
@@ -56,7 +59,6 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 import kotlin.math.atan
 
 data class CameraUiState(
@@ -81,17 +83,23 @@ data class CameraUiState(
     val isUltraHdrActive: Boolean = false,
     val isRawActive: Boolean = false,
     val flashMode: Int = ImageCapture.FLASH_MODE_OFF,
+    val isFrontFlashEnabled: Boolean = false,
+    val isScreenFlashIlluminating: Boolean = false,
+    val isTorchOn: Boolean = false,
+    val isAeAfLocked: Boolean = false,
     val evIndex: Int = 0,
     val evMin: Int = 0,
     val evMax: Int = 0,
     val evStep: Float = 0.1f,
     val countdownRemaining: Int = 0,
     val isRecording: Boolean = false,
+    val isRecordingPaused: Boolean = false,
     val recordingSeconds: Long = 0L,
     val lastCapturedUri: Uri? = null,
     val lastCapturedThumbnail: Bitmap? = null,
     val lastCaptureLatencyMs: Long? = null,
     val activeResolutionLabel: String = "",
+    val hardwareSensors: List<HardwareSensorSummary> = emptyList(),
     val errorMessage: String? = null
 )
 
@@ -107,7 +115,9 @@ class CameraController(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    private val _uiState = MutableStateFlow(CameraUiState())
+    private val _uiState = MutableStateFlow(
+        CameraUiState(settings = CameraPreferencesStore.load(context))
+    )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -127,6 +137,20 @@ class CameraController(
     private var ultraWideBackCameraId: String? = null
     private var telephotoBackCameraId: String? = null
 
+    private val screenFlashHandler = object : ImageCapture.ScreenFlash {
+        override fun apply(
+            expirationTimeMillis: Long,
+            screenFlashListener: ImageCapture.ScreenFlashListener
+        ) {
+            _uiState.update { it.copy(isScreenFlashIlluminating = true) }
+            screenFlashListener.onCompleted()
+        }
+
+        override fun clear() {
+            _uiState.update { it.copy(isScreenFlashIlluminating = false) }
+        }
+    }
+
     fun bindCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         lifecycleOwnerRef = lifecycleOwner
         previewViewRef = previewView
@@ -136,6 +160,7 @@ class CameraController(
             val provider = providerFuture.get()
             cameraProvider = provider
             discoverPhysicalAndLogicalCameras(provider)
+            inspectDeviceCameraHardware()
 
             val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
             extFuture.addListener({
@@ -143,6 +168,81 @@ class CameraController(
                 rebindUseCases()
             }, ContextCompat.getMainExecutor(context))
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun inspectDeviceCameraHardware() {
+        val summaries = mutableListOf<HardwareSensorSummary>()
+        runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            for (id in cm.cameraIdList) {
+                runCatching {
+                    val chars = cm.getCameraCharacteristics(id)
+                    val facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
+                        CameraCharacteristics.LENS_FACING_BACK -> "Traseira"
+                        CameraCharacteristics.LENS_FACING_FRONT -> "Frontal"
+                        else -> "Externa"
+                    }
+                    val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    val normalSizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                    val highSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        map?.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    val maxSize = (normalSizes + highSizes)
+                        .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                    val maxResStr = if (maxSize != null) {
+                        val mp = (maxSize.width.toLong() * maxSize.height.toLong()) / 1_000_000f
+                        String.format(Locale.US, "%.1fMP (%dx%d)", mp, maxSize.width, maxSize.height)
+                    } else {
+                        "N/D"
+                    }
+
+                    val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                        ?.joinToString(", ") { String.format(Locale.US, "%.2fmm", it) } ?: "N/D"
+                    val apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+                        ?.joinToString(", ") { String.format(Locale.US, "f/%.1f", it) } ?: "N/D"
+
+                    val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { r ->
+                            String.format(Locale.US, "%.2fx .. %.1fx", r.lower, r.upper)
+                        } ?: "1.0x"
+                    } else {
+                        "1.0x"
+                    }
+
+                    val physIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        chars.physicalCameraIds.joinToString(", ").ifEmpty { "Sensor único" }
+                    } else {
+                        "Sensor único"
+                    }
+
+                    val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    val supportsRaw = caps?.contains(
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW
+                    ) == true
+                    val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                    val hasOis = oisModes?.contains(
+                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    ) == true
+
+                    summaries.add(
+                        HardwareSensorSummary(
+                            cameraId = id,
+                            facingLabel = facing,
+                            maxJpegResolution = maxResStr,
+                            focalLengthsMm = focals,
+                            apertures = apertures,
+                            zoomRange = zoomRange,
+                            physicalSubIds = physIds,
+                            supportsRaw = supportsRaw,
+                            hasOis = hasOis
+                        )
+                    )
+                }
+            }
+        }
+        _uiState.update { it.copy(hardwareSensors = summaries) }
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -164,7 +264,6 @@ class CameraController(
                 )
                 val focal = focalLengths?.firstOrNull() ?: 4.0f
                 val sensorW = sensorSize?.width ?: 5.6f
-                // Larger fovScore = wider field of view (e.g. 0.6x Ultra-Wide > 1x Wide > 3x Tele)
                 val fov = 2f * atan((sensorW / (2f * focal)).toDouble()).toFloat()
 
                 val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -193,19 +292,15 @@ class CameraController(
         discoveredBackCameras = backList
         discoveredFrontCameras = frontList
 
-        // On Samsung S-series, cameraId "0" is main 1x Wide (or logical multi-camera),
-        // cameraId "2" is often standalone 0.6x Ultra-Wide if minZoomRatio on "0" >= 1.0f.
         val mainBack = backList.firstOrNull { it.cameraId == "0" } ?: backList.firstOrNull()
         primaryBackCameraId = mainBack?.cameraId
 
         if (mainBack != null) {
-            // Check if a wider standalone rear camera exists (e.g. 0.6x Ultra-Wide)
             ultraWideBackCameraId = backList
                 .filter { it.cameraId != mainBack.cameraId && it.fovScore > mainBack.fovScore * 1.12f }
                 .maxByOrNull { it.fovScore }
                 ?.cameraId
 
-            // Check if a narrower standalone rear camera exists (e.g. 3x Telephoto)
             telephotoBackCameraId = backList
                 .filter { it.cameraId != mainBack.cameraId && it.fovScore < mainBack.fovScore * 0.72f }
                 .minByOrNull { it.fovScore }
@@ -257,7 +352,6 @@ class CameraController(
 
         val desiredExt = settings.resolveExtensionMode(state.captureMode)
         val extMgr = extensionsManager
-        // When user explicitly selects 50M, skip Vendor Extension if it forces 12MP binning
         val allowExtensionForRes = settings.photoResolution != PhotoResolutionOption.RES_50M
         val useExtension = allowExtensionForRes &&
             desiredExt != ExtensionMode.NONE &&
@@ -324,6 +418,7 @@ class CameraController(
             val baseInfo = runCatching { provider.getCameraInfo(finalSelector) }.getOrNull()
             val zslSupported = !useExtension && (baseInfo?.isZslSupported == true)
             val useZsl = !useExtension &&
+                !state.isFrontFlashEnabled &&
                 state.captureMode != CaptureMode.RAW &&
                 state.captureMode != CaptureMode.PRO &&
                 settings.capturePriority == CapturePriority.SPEED &&
@@ -355,9 +450,14 @@ class CameraController(
                 settings.enableUltraHdr &&
                 supportedFormats.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
 
+            val effectiveFlashMode = if (state.isFrontCamera) {
+                if (state.isFrontFlashEnabled) ImageCapture.FLASH_MODE_SCREEN else ImageCapture.FLASH_MODE_OFF
+            } else {
+                state.flashMode
+            }
+
             val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(captureModeFlag)
-                .setFlashMode(state.flashMode)
                 .setJpegQuality(settings.jpegQuality.coerceIn(80, 100))
                 .setResolutionSelector(captureResSelector)
 
@@ -368,6 +468,11 @@ class CameraController(
             }
 
             val capture = captureBuilder.build()
+            if (state.isFrontCamera) {
+                capture.screenFlash = screenFlashHandler
+            }
+            capture.flashMode = effectiveFlashMode
+
             imageCapture = capture
             videoCapture = null
 
@@ -390,6 +495,8 @@ class CameraController(
                     isZslActive = useZsl,
                     isUltraHdrActive = useUltraHdr,
                     isRawActive = wantRaw,
+                    isTorchOn = false,
+                    isAeAfLocked = false,
                     activeExtensionLabel = if (wantRaw) "RAW DNG" else extLabel,
                     activeResolutionLabel = settings.photoResolution.label,
                     errorMessage = rawNotice
@@ -409,6 +516,8 @@ class CameraController(
                 .build()
 
             val videoBuilder = VideoCapture.Builder(recorder)
+                .setVideoStabilizationEnabled(settings.enableVideoStabilization)
+
             if (settings.videoFps == 60) {
                 videoBuilder.setTargetFrameRate(Range(60, 60))
             } else {
@@ -416,24 +525,45 @@ class CameraController(
             }
             val video = videoBuilder.build()
 
-            videoCapture = video
-            imageCapture = null
+            // Also bind a lightweight ImageCapture in Video mode when supported so user can snap stills during video!
+            val stillSnapshot = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(95)
+                .build()
 
-            camera = provider.bindToLifecycle(
-                lifecycleOwner,
-                baseSelector,
-                preview,
-                video
-            )
+            videoCapture = video
+
+            val boundCam = runCatching {
+                imageCapture = stillSnapshot
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    baseSelector,
+                    preview,
+                    video,
+                    stillSnapshot
+                )
+            }.getOrElse {
+                imageCapture = null
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    baseSelector,
+                    preview,
+                    video
+                )
+            }
+            camera = boundCam
 
             val prefix = if (state.captureMode == CaptureMode.PRO_VIDEO) "PRO • " else ""
+            val stabSuffix = if (settings.enableVideoStabilization) " • OIS/EIS" else ""
             _uiState.update {
                 it.copy(
                     activeCameraId = chosenCameraId,
                     isZslActive = false,
                     isUltraHdrActive = false,
                     isRawActive = false,
-                    activeExtensionLabel = "$prefix${settings.videoResolution.label} • ${settings.videoFps}fps",
+                    isTorchOn = false,
+                    isAeAfLocked = false,
+                    activeExtensionLabel = "$prefix${settings.videoResolution.label} • ${settings.videoFps}fps$stabSuffix",
                     activeResolutionLabel = "",
                     errorMessage = null
                 )
@@ -479,8 +609,6 @@ class CameraController(
             maxOf(hwMax, 30.0f)
         }
 
-        // Always show all 3 rear optical models + 2x optical-quality crop on S26+ (0.6x | 1 | 2 | 3)
-        // plus extended 10 / 20 / 30 when zoom ruler is open, matching Samsung One UI!
         val presets = if (isFront) {
             buildList {
                 if (hwMin < 0.9f) {
@@ -564,7 +692,7 @@ class CameraController(
     fun selectLensPreset(preset: LensPreset) {
         val state = _uiState.value
         val targetCamId = preset.cameraId
-        if (!state.isFrontCamera && targetCamId != null && targetCamId != state.activeCameraId) {
+        if (!state.isFrontCamera && !state.isRecording && targetCamId != null && targetCamId != state.activeCameraId) {
             _uiState.update { it.copy(activeCameraId = targetCamId, targetZoom = preset.displayZoom) }
             rebindUseCases(
                 requestedDisplayZoom = preset.displayZoom,
@@ -582,9 +710,7 @@ class CameraController(
         val state = _uiState.value
         val clampedDisplay = requestedDisplayZoom.coerceIn(state.minZoom, state.maxZoom)
 
-        if (!state.isFrontCamera) {
-            // Auto lens-switch between separate Ultra-Wide (cameraId 2) and Main/Tele (cameraId 0)
-            // when crossing 0.95x threshold on Samsung HALs that split Ultra-Wide into its own logical ID
+        if (!state.isFrontCamera && !state.isRecording) {
             val uwPreset = state.lensPresets.firstOrNull { it.displayZoom < 0.8f }
             val mainCamId = primaryBackCameraId
             if (uwPreset?.cameraId != null && mainCamId != null && uwPreset.cameraId != mainCamId) {
@@ -605,7 +731,6 @@ class CameraController(
                 }
             }
 
-            // If currently on standalone 0.6x lens, map 0.6x..0.92x -> 1.0x..1.53x camera zoom
             if (uwPreset?.cameraId != null &&
                 uwPreset.cameraId != mainCamId &&
                 state.activeCameraId == uwPreset.cameraId
@@ -617,6 +742,12 @@ class CameraController(
         }
 
         applyCameraZoomInternal(displayZoom = clampedDisplay, cameraZoomRequest = clampedDisplay)
+    }
+
+    fun stepZoomByVolumeKey(zoomIn: Boolean) {
+        val cur = _uiState.value.targetZoom
+        val factor = if (zoomIn) 1.15f else (1f / 1.15f)
+        applyZoom(cur * factor)
     }
 
     private fun applyCameraZoomInternal(displayZoom: Float, cameraZoomRequest: Float) {
@@ -696,6 +827,11 @@ class CameraController(
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, afMode)
         }
 
+        builder.setCaptureRequestOption(
+            CaptureRequest.CONTROL_AWB_MODE,
+            pro.whiteBalance.awbMode
+        )
+
         c2Control.setCaptureRequestOptions(builder.build())
     }
 
@@ -731,7 +867,9 @@ class CameraController(
 
     fun updateSettings(transform: (CameraSettings) -> CameraSettings, needsRebind: Boolean = true) {
         if (_uiState.value.isRecording) return
-        _uiState.update { it.copy(settings = transform(it.settings)) }
+        val updated = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = updated) }
+        CameraPreferencesStore.save(context, updated)
         if (needsRebind) {
             rebindUseCases()
         }
@@ -754,8 +892,28 @@ class CameraController(
         updateSettings({ it.copy(timerSeconds = next) }, needsRebind = false)
     }
 
-    fun cycleFlashMode() {
-        val next = when (_uiState.value.flashMode) {
+    fun cycleFlashOrTorch() {
+        val state = _uiState.value
+        if (state.captureMode.isVideoMode) {
+            if (!state.isFrontCamera) {
+                val nextTorch = !state.isTorchOn
+                camera?.cameraControl?.enableTorch(nextTorch)
+                _uiState.update { it.copy(isTorchOn = nextTorch) }
+            }
+            return
+        }
+
+        if (state.isFrontCamera) {
+            val nextFrontFlash = !state.isFrontFlashEnabled
+            _uiState.update { it.copy(isFrontFlashEnabled = nextFrontFlash) }
+            imageCapture?.let { cap ->
+                cap.screenFlash = screenFlashHandler
+                cap.flashMode = if (nextFrontFlash) ImageCapture.FLASH_MODE_SCREEN else ImageCapture.FLASH_MODE_OFF
+            }
+            return
+        }
+
+        val next = when (state.flashMode) {
             ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
             ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
             else -> ImageCapture.FLASH_MODE_OFF
@@ -764,23 +922,40 @@ class CameraController(
         _uiState.update { it.copy(flashMode = next) }
     }
 
-    fun tapToFocus(x: Float, y: Float) {
+    fun tapToFocus(x: Float, y: Float, lockAeAf: Boolean = false) {
         val cam = camera ?: return
         val previewView = previewViewRef ?: return
         val factory = previewView.meteringPointFactory
         val point = factory.createPoint(x, y)
-        val action = FocusMeteringAction.Builder(
+        val builder = FocusMeteringAction.Builder(
             point,
             FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
         )
-            .setAutoCancelDuration(4, TimeUnit.SECONDS)
-            .build()
-        cam.cameraControl.startFocusAndMetering(action)
+        if (lockAeAf) {
+            builder.disableAutoCancel()
+        } else {
+            builder.setAutoCancelDuration(4, TimeUnit.SECONDS)
+        }
+        cam.cameraControl.startFocusAndMetering(builder.build())
+        _uiState.update { it.copy(isAeAfLocked = lockAeAf) }
+    }
+
+    fun unlockAeAf() {
+        camera?.cameraControl?.cancelFocusAndMetering()
+        _uiState.update { it.copy(isAeAfLocked = false) }
+    }
+
+    fun handleHardwareShutterAction(onCapturedFlash: () -> Unit) {
+        if (!_uiState.value.captureMode.isVideoMode) {
+            triggerPhotoCapture(onCapturedFlash)
+        } else {
+            toggleVideoRecording()
+        }
     }
 
     fun triggerPhotoCapture(onCapturedFlash: () -> Unit) {
         val timerSecs = _uiState.value.settings.timerSeconds
-        if (timerSecs <= 0) {
+        if (timerSecs <= 0 || _uiState.value.isRecording) {
             takePhotoNow(onCapturedFlash)
             return
         }
@@ -859,7 +1034,8 @@ class CameraController(
                                 lastCapturedUri = result.uri ?: it.lastCapturedUri,
                                 lastCapturedThumbnail = result.thumbnail ?: it.lastCapturedThumbnail,
                                 lastCaptureLatencyMs = captureElapsed,
-                                activeResolutionLabel = result.finalMegapixelsLabel ?: it.activeResolutionLabel,
+                                activeResolutionLabel = if (it.captureMode.isVideoMode) ""
+                                else (result.finalMegapixelsLabel ?: it.activeResolutionLabel),
                                 errorMessage = null
                             )
                         }
@@ -875,6 +1051,17 @@ class CameraController(
         )
     }
 
+    fun togglePauseVideoRecording() {
+        val current = activeRecording ?: return
+        if (_uiState.value.isRecordingPaused) {
+            current.resume()
+            _uiState.update { it.copy(isRecordingPaused = false) }
+        } else {
+            current.pause()
+            _uiState.update { it.copy(isRecordingPaused = true) }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun toggleVideoRecording() {
         val video = videoCapture ?: return
@@ -882,7 +1069,9 @@ class CameraController(
         if (current != null) {
             current.stop()
             activeRecording = null
-            _uiState.update { it.copy(isRecording = false, recordingSeconds = 0L) }
+            _uiState.update {
+                it.copy(isRecording = false, isRecordingPaused = false, recordingSeconds = 0L)
+            }
             return
         }
 
@@ -912,7 +1101,15 @@ class CameraController(
             .start(ContextCompat.getMainExecutor(context)) { event ->
                 when (event) {
                     is VideoRecordEvent.Start -> {
-                        _uiState.update { it.copy(isRecording = true, recordingSeconds = 0L) }
+                        _uiState.update {
+                            it.copy(isRecording = true, isRecordingPaused = false, recordingSeconds = 0L)
+                        }
+                    }
+                    is VideoRecordEvent.Pause -> {
+                        _uiState.update { it.copy(isRecordingPaused = true) }
+                    }
+                    is VideoRecordEvent.Resume -> {
+                        _uiState.update { it.copy(isRecordingPaused = false) }
                     }
                     is VideoRecordEvent.Status -> {
                         val secs = TimeUnit.NANOSECONDS.toSeconds(
@@ -926,6 +1123,7 @@ class CameraController(
                             _uiState.update {
                                 it.copy(
                                     isRecording = false,
+                                    isRecordingPaused = false,
                                     recordingSeconds = 0L,
                                     lastCapturedUri = event.outputResults.outputUri
                                 )
@@ -934,6 +1132,7 @@ class CameraController(
                             _uiState.update {
                                 it.copy(
                                     isRecording = false,
+                                    isRecordingPaused = false,
                                     recordingSeconds = 0L,
                                     errorMessage = "Erro na gravação: ${event.error}"
                                 )

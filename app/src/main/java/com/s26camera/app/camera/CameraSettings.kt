@@ -1,5 +1,7 @@
 package com.s26camera.app.camera
 
+import android.content.Context
+import android.hardware.camera2.CaptureRequest
 import androidx.camera.extensions.ExtensionMode
 
 enum class CaptureMode(val label: String, val isInMoreMenu: Boolean = false) {
@@ -38,13 +40,27 @@ enum class VideoResolutionOption(val label: String) {
     FHD_1080P("1080p FHD")
 }
 
+enum class VolumeKeyAction(val label: String) {
+    SHUTTER("Disparar Foto / Vídeo"),
+    ZOOM("Controlar Zoom")
+}
+
+enum class WhiteBalancePreset(val label: String, val awbMode: Int) {
+    AUTO("WB AUTO", CaptureRequest.CONTROL_AWB_MODE_AUTO),
+    DAYLIGHT("SOL", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT),
+    CLOUDY("NUBLADO", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
+    INCANDESCENT("TUNGST.", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT),
+    FLUORESCENT("FLUOR.", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT)
+}
+
 data class ProManualSettings(
     val isAutoIso: Boolean = true,
     val iso: Int = 200,
     val isAutoShutter: Boolean = true,
     val shutterNs: Long = 10_000_000L, // 1/100s
     val isAutoFocus: Boolean = true,
-    val focusDistance: Float = 0f
+    val focusDistance: Float = 0f,
+    val whiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO
 )
 
 data class CameraSettings(
@@ -59,7 +75,9 @@ data class CameraSettings(
     val showLevel: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
     val videoResolution: VideoResolutionOption = VideoResolutionOption.UHD_4K,
-    val videoFps: Int = 30
+    val videoFps: Int = 30,
+    val enableVideoStabilization: Boolean = true,
+    val volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER
 ) {
     fun resolveExtensionMode(captureMode: CaptureMode): Int {
         return when (captureMode) {
@@ -76,6 +94,61 @@ data class CameraSettings(
     }
 }
 
+object CameraPreferencesStore {
+    private const val PREFS_NAME = "s26_camera_prefs_v4"
+
+    fun load(context: Context): CameraSettings {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val defaults = CameraSettings()
+        return CameraSettings(
+            aspectRatio = runCatching {
+                CameraAspectRatio.valueOf(prefs.getString("aspectRatio", defaults.aspectRatio.name)!!)
+            }.getOrDefault(defaults.aspectRatio),
+            capturePriority = runCatching {
+                CapturePriority.valueOf(prefs.getString("capturePriority", defaults.capturePriority.name)!!)
+            }.getOrDefault(defaults.capturePriority),
+            photoResolution = runCatching {
+                PhotoResolutionOption.valueOf(prefs.getString("photoResolution", defaults.photoResolution.name)!!)
+            }.getOrDefault(defaults.photoResolution),
+            enableHdrExtension = prefs.getBoolean("enableHdrExtension", defaults.enableHdrExtension),
+            enableUltraHdr = prefs.getBoolean("enableUltraHdr", defaults.enableUltraHdr),
+            jpegQuality = prefs.getInt("jpegQuality", defaults.jpegQuality),
+            timerSeconds = prefs.getInt("timerSeconds", defaults.timerSeconds),
+            showGrid = prefs.getBoolean("showGrid", defaults.showGrid),
+            showLevel = prefs.getBoolean("showLevel", defaults.showLevel),
+            mirrorFrontCamera = prefs.getBoolean("mirrorFrontCamera", defaults.mirrorFrontCamera),
+            videoResolution = runCatching {
+                VideoResolutionOption.valueOf(prefs.getString("videoResolution", defaults.videoResolution.name)!!)
+            }.getOrDefault(defaults.videoResolution),
+            videoFps = prefs.getInt("videoFps", defaults.videoFps),
+            enableVideoStabilization = prefs.getBoolean("enableVideoStabilization", defaults.enableVideoStabilization),
+            volumeKeyAction = runCatching {
+                VolumeKeyAction.valueOf(prefs.getString("volumeKeyAction", defaults.volumeKeyAction.name)!!)
+            }.getOrDefault(defaults.volumeKeyAction)
+        )
+    }
+
+    fun save(context: Context, settings: CameraSettings) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("aspectRatio", settings.aspectRatio.name)
+            .putString("capturePriority", settings.capturePriority.name)
+            .putString("photoResolution", settings.photoResolution.name)
+            .putBoolean("enableHdrExtension", settings.enableHdrExtension)
+            .putBoolean("enableUltraHdr", settings.enableUltraHdr)
+            .putInt("jpegQuality", settings.jpegQuality)
+            .putInt("timerSeconds", settings.timerSeconds)
+            .putBoolean("showGrid", settings.showGrid)
+            .putBoolean("showLevel", settings.showLevel)
+            .putBoolean("mirrorFrontCamera", settings.mirrorFrontCamera)
+            .putString("videoResolution", settings.videoResolution.name)
+            .putInt("videoFps", settings.videoFps)
+            .putBoolean("enableVideoStabilization", settings.enableVideoStabilization)
+            .putString("volumeKeyAction", settings.volumeKeyAction.name)
+            .apply()
+    }
+}
+
 data class LensPreset(
     val id: String,
     val displayZoom: Float,
@@ -84,4 +157,16 @@ data class LensPreset(
     val cameraId: String? = null,
     val cameraZoomRatio: Float = displayZoom,
     val isExpandedOnly: Boolean = false
+)
+
+data class HardwareSensorSummary(
+    val cameraId: String,
+    val facingLabel: String,
+    val maxJpegResolution: String,
+    val focalLengthsMm: String,
+    val apertures: String,
+    val zoomRange: String,
+    val physicalSubIds: String,
+    val supportsRaw: Boolean,
+    val hasOis: Boolean
 )

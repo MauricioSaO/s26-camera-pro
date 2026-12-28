@@ -12,8 +12,8 @@ android {
         applicationId = "com.s26camera.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "3.1.0"
+        versionCode = 5
+        versionName = "4.0.0"
     }
 
     buildTypes {

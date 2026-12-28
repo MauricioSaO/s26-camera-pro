@@ -3,6 +3,7 @@ package com.s26camera.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.s26camera.app.camera.CameraController
+import com.s26camera.app.camera.VolumeKeyAction
 import com.s26camera.app.ui.CameraScreen
 import com.s26camera.app.ui.theme.S26CameraTheme
 
@@ -104,6 +106,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val ctrl = controller
+        if (ctrl != null && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            when (ctrl.uiState.value.settings.volumeKeyAction) {
+                VolumeKeyAction.SHUTTER -> {
+                    if (event?.repeatCount == 0) {
+                        ctrl.handleHardwareShutterAction {}
+                    }
+                }
+                VolumeKeyAction.ZOOM -> {
+                    ctrl.stepZoomByVolumeKey(zoomIn = keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+                }
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun checkPermissions(): Boolean {

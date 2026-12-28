@@ -1,5 +1,6 @@
 package com.s26camera.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,17 +34,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.s26camera.app.camera.CameraSettings
 import com.s26camera.app.camera.CapturePriority
+import com.s26camera.app.camera.HardwareSensorSummary
 import com.s26camera.app.camera.PhotoResolutionOption
 import com.s26camera.app.camera.VideoResolutionOption
+import com.s26camera.app.camera.VolumeKeyAction
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
     settings: CameraSettings,
+    hardwareSensors: List<HardwareSensorSummary>,
     onUpdateSettings: ((CameraSettings) -> CameraSettings, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showHardwareInspector by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -56,7 +65,7 @@ fun SettingsSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Configurações da Câmera",
+                text = "Configurações S26+ Cam Pro",
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
@@ -152,7 +161,7 @@ fun SettingsSheet(
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-            SectionTitle("Vídeo")
+            SectionTitle("Vídeo e Estabilização")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -179,6 +188,33 @@ fun SettingsSheet(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             onUpdateSettings({ it.copy(videoFps = fps) }, true)
+                        }
+                    )
+                }
+            }
+            ToggleRow(
+                title = "Estabilização de Vídeo (OIS + EIS)",
+                subtitle = "Reduz tremores durante gravações em movimento",
+                checked = settings.enableVideoStabilization,
+                onCheckedChange = { checked ->
+                    onUpdateSettings({ it.copy(enableVideoStabilization = checked) }, true)
+                }
+            )
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+            SectionTitle("Botões de Volume")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VolumeKeyAction.entries.forEach { action ->
+                    PillOption(
+                        label = action.label,
+                        selected = settings.volumeKeyAction == action,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onUpdateSettings({ it.copy(volumeKeyAction = action) }, false)
                         }
                     )
                 }
@@ -211,6 +247,77 @@ fun SettingsSheet(
                     onUpdateSettings({ it.copy(mirrorFrontCamera = checked) }, false)
                 }
             )
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+            // Hardware Sensor Inspector (Live Camera2 HAL Diagnostic)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .clickable { showHardwareInspector = !showHardwareInspector }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Diagnóstico de Sensores do Aparelho",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFFD60A)
+                    )
+                    Text(
+                        text = "${hardwareSensors.size} câmeras expostas pelo firmware Camera2",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.7f)
+                    )
+                }
+                Text(
+                    text = if (showHardwareInspector) "Ocultar" else "Ver",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFFD60A)
+                )
+            }
+
+            AnimatedVisibility(visible = showHardwareInspector) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    hardwareSensors.forEach { sensor ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Camera ID ${sensor.cameraId} • ${sensor.facingLabel}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Resolução Máx API: ${sensor.maxJpegResolution}",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.8f)
+                            )
+                            Text(
+                                text = "Lente: ${sensor.focalLengthsMm} (${sensor.apertures}) • Zoom: ${sensor.zoomRange}",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.75f)
+                            )
+                            Text(
+                                text = "Sensores Físicos: ${sensor.physicalSubIds} • OIS: ${if (sensor.hasOis) "Sim" else "Não"} • RAW: ${if (sensor.supportsRaw) "Sim" else "Não"}",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -239,13 +346,13 @@ private fun PillOption(
                 if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.1f)
             )
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             color = if (selected) Color.Black else Color.White
         )

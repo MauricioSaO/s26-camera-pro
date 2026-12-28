@@ -46,9 +46,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.s26camera.app.camera.CaptureMode
 import com.s26camera.app.camera.ProManualSettings
+import com.s26camera.app.camera.WhiteBalancePreset
 import java.util.Locale
-import kotlin.math.ln
 import kotlin.math.exp
+import kotlin.math.ln
 
 @Composable
 fun OneUiZoomRuler(
@@ -63,7 +64,6 @@ fun OneUiZoomRuler(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Floating yellow zoom label (like "0.6 x" in One UI)
         Text(
             text = String.format(Locale.US, "%.1f x", currentZoom),
             color = Color(0xFFFFD60A),
@@ -72,7 +72,6 @@ fun OneUiZoomRuler(
         )
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Frosted glass horizontal ruler pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -84,7 +83,6 @@ fun OneUiZoomRuler(
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Logarithmic mapping makes 0.6x..3x feel just as smooth as 3x..30x
             val safeMin = minZoom.coerceAtLeast(0.1f)
             val safeMax = maxZoom.coerceAtLeast(safeMin + 0.1f)
             val logMin = ln(safeMin)
@@ -101,7 +99,6 @@ fun OneUiZoomRuler(
                             change.consume()
                             val currentNorm = ((ln(currentZoom.coerceIn(safeMin, safeMax)) - logMin) / (logMax - logMin))
                                 .coerceIn(0f, 1f)
-                            // Dragging left increases zoom, dragging right decreases (natural ruler feel)
                             val deltaNorm = -dragAmount / (size.width * 0.9f)
                             val nextNorm = (currentNorm + deltaNorm).coerceIn(0f, 1f)
                             val nextZoom = exp(logMin + nextNorm * (logMax - logMin))
@@ -130,7 +127,6 @@ fun OneUiZoomRuler(
                         }
                     }
 
-                    // Center yellow indicator needle
                     drawLine(
                         color = Color(0xFFFFD60A),
                         start = Offset(centerX, 4.dp.toPx()),
@@ -142,7 +138,6 @@ fun OneUiZoomRuler(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Close '×' button
             Box(
                 modifier = Modifier
                     .size(28.dp)
@@ -274,7 +269,7 @@ private fun MoreModeTile(
     }
 }
 
-private enum class ProParam { ISO, SHUTTER, FOCUS }
+private enum class ProParam { ISO, SHUTTER, FOCUS, WB }
 
 @Composable
 fun ProControlsBar(
@@ -292,7 +287,7 @@ fun ProControlsBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         AnimatedVisibility(visible = activeParam != null) {
@@ -392,13 +387,41 @@ fun ProControlsBar(
                             )
                         }
                     }
+                    ProParam.WB -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            WhiteBalancePreset.entries.forEach { wb ->
+                                val isSel = pro.whiteBalance == wb
+                                Text(
+                                    text = wb.label,
+                                    color = if (isSel) Color.Black else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isSel) Color(0xFFFFD60A)
+                                            else Color.White.copy(alpha = 0.1f)
+                                        )
+                                        .clickable {
+                                            onUpdatePro { it.copy(whiteBalance = wb) }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                     null -> Unit
                 }
             }
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ProChip(
@@ -410,6 +433,11 @@ fun ProControlsBar(
                 label = if (pro.isAutoShutter) "SPEED AUTO" else formatShutter(pro.shutterNs),
                 selected = activeParam == ProParam.SHUTTER,
                 onClick = { activeParam = if (activeParam == ProParam.SHUTTER) null else ProParam.SHUTTER }
+            )
+            ProChip(
+                label = pro.whiteBalance.label,
+                selected = activeParam == ProParam.WB,
+                onClick = { activeParam = if (activeParam == ProParam.WB) null else ProParam.WB }
             )
             if (minFocusDistance > 0f) {
                 ProChip(
@@ -440,15 +468,15 @@ private fun ProChip(
                 RoundedCornerShape(14.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Icon(
             imageVector = Icons.Default.Tune,
             contentDescription = null,
             tint = if (selected) Color.Black else Color(0xFFFFD60A),
-            modifier = Modifier.size(13.dp)
+            modifier = Modifier.size(12.dp)
         )
         Text(
             text = label,
