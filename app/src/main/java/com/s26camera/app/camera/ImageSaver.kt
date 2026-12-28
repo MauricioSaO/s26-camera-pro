@@ -1,0 +1,119 @@
+package com.s26camera.app.camera
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.camera.core.ImageProxy
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+object ImageSaver {
+
+    fun saveCapturedImage(
+        context: Context,
+        imageProxy: ImageProxy,
+        softwareZoomScale: Float,
+        mirrorHorizontally: Boolean
+    ): Uri? {
+        return try {
+            val buffer = imageProxy.planes[0].buffer
+            val rawBytes = ByteArray(buffer.remaining())
+            buffer.get(rawBytes)
+
+            val needsTransform = softwareZoomScale > 1.01f || mirrorHorizontally
+            val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+
+            val finalBytes: ByteArray = if (!needsTransform) {
+                rawBytes
+            } else {
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                    ?: return null
+
+                val oriented = if (rotationDegrees != 0 || mirrorHorizontally) {
+                    val matrix = Matrix().apply {
+                        if (rotationDegrees != 0) {
+                            postRotate(rotationDegrees.toFloat())
+                        }
+                        if (mirrorHorizontally) {
+                            postScale(-1f, 1f)
+                        }
+                    }
+                    Bitmap.createBitmap(
+                        decoded, 0, 0, decoded.width, decoded.height, matrix, true
+                    ).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                val cropped = if (softwareZoomScale > 1.01f) {
+                    val cropWidth = (oriented.width / softwareZoomScale)
+                        .toInt()
+                        .coerceIn(1, oriented.width)
+                    val cropHeight = (oriented.height / softwareZoomScale)
+                        .toInt()
+                        .coerceIn(1, oriented.height)
+                    val left = ((oriented.width - cropWidth) / 2).coerceAtLeast(0)
+                    val top = ((oriented.height - cropHeight) / 2).coerceAtLeast(0)
+
+                    Bitmap.createBitmap(oriented, left, top, cropWidth, cropHeight).also {
+                        if (it !== oriented) oriented.recycle()
+                    }
+                } else {
+                    oriented
+                }
+
+                val out = ByteArrayOutputStream()
+                cropped.compress(Bitmap.CompressFormat.JPEG, 96, out)
+                cropped.recycle()
+                out.toByteArray()
+            }
+
+            writeJpegToMediaStore(context, finalBytes)
+        } finally {
+            imageProxy.close()
+        }
+    }
+
+    private fun writeJpegToMediaStore(context: Context, bytes: ByteArray): Uri? {
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+            .format(System.currentTimeMillis())
+        val displayName = "S26_$timestamp.jpg"
+
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_PICTURES}/S26Camera"
+                )
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
+            ?: return null
+
+        resolver.openOutputStream(uri)?.use { stream ->
+            stream.write(bytes)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            contentValues.clear()
+            contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, contentValues, null, null)
+        }
+
+        return uri
+    }
+}
