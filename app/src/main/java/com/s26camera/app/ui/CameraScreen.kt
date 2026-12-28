@@ -12,6 +12,7 @@ import android.view.WindowManager
 import androidx.camera.core.ImageCapture
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -892,7 +893,7 @@ fun CameraScreen(controller: CameraController) {
         // Full-Screen White Overlay for Selfie Screen Flash
         AnimatedVisibility(
             visible = uiState.isScreenFlashIlluminating,
-            enter = fadeIn(),
+            enter = EnterTransition.None,
             exit = fadeOut()
         ) {
             Box(

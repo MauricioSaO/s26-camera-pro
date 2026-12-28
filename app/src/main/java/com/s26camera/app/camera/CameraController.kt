@@ -8,6 +8,10 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
@@ -108,6 +112,8 @@ private data class DiscoveredCamera(
     val maxZoomRatio: Float
 )
 
+private const val SCREEN_FLASH_WARMUP_MS = 400L
+
 class CameraController(
     private val context: Context,
     private val scope: CoroutineScope
@@ -140,7 +146,11 @@ class CameraController(
             screenFlashListener: ImageCapture.ScreenFlashListener
         ) {
             _uiState.update { it.copy(isScreenFlashIlluminating = true) }
-            screenFlashListener.onCompleted()
+            // Só libera o disparo depois que a tela já está branca e no brilho máximo.
+            Handler(Looper.getMainLooper()).postDelayed(
+                { screenFlashListener.onCompleted() },
+                SCREEN_FLASH_WARMUP_MS
+            )
         }
 
         override fun clear() {
@@ -148,7 +158,34 @@ class CameraController(
         }
     }
 
+    // A tela fica travada em retrato; a orientação da foto e do vídeo vem do sensor.
+    private var deviceRotation = Surface.ROTATION_0
+
+    private val orientationListener = object : OrientationEventListener(context) {
+        override fun onOrientationChanged(orientation: Int) {
+            if (orientation == ORIENTATION_UNKNOWN) return
+            val rotation = when (orientation) {
+                in 45..134 -> Surface.ROTATION_270
+                in 135..224 -> Surface.ROTATION_180
+                in 225..314 -> Surface.ROTATION_90
+                else -> Surface.ROTATION_0
+            }
+            if (rotation != deviceRotation) {
+                deviceRotation = rotation
+                applyTargetRotation()
+            }
+        }
+    }
+
+    private fun applyTargetRotation() {
+        imageCapture?.targetRotation = deviceRotation
+        if (activeRecording == null) {
+            videoCapture?.targetRotation = deviceRotation
+        }
+    }
+
     fun bindCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
         lifecycleOwnerRef = lifecycleOwner
         previewViewRef = previewView
 
@@ -497,6 +534,7 @@ class CameraController(
             }
         }
 
+        applyTargetRotation()
         configureHardwareCapabilities(
             initialDisplayZoom = requestedDisplayZoom,
             initialCameraZoomRatio = requestedCameraZoomRatio
@@ -545,7 +583,7 @@ class CameraController(
                 add(LensPreset("front_1x", 1.0f, "1", "1×", cameraZoomRatio = 1.0f))
                 add(LensPreset("front_1_5x", 1.5f, "1.5", "1.5×", cameraZoomRatio = 1.5f))
                 add(LensPreset("front_2x", 2.0f, "2", "2×", cameraZoomRatio = 2.0f))
-                add(LensPreset("front_3x", 3.0f, "3", "3×", cameraZoomRatio = 3.0f))
+                add(LensPreset("front_3x", 3.0f, "3", "3×", cameraZoomRatio = 3.0f, isExpandedOnly = true))
                 add(LensPreset("front_4x", 4.0f, "4", "4×", cameraZoomRatio = 4.0f, isExpandedOnly = true))
                 add(LensPreset("front_6x", 6.0f, "6", "6×", cameraZoomRatio = 6.0f, isExpandedOnly = true))
             }
@@ -1015,6 +1053,8 @@ class CameraController(
             }
         }
 
+        video.targetRotation = deviceRotation
+
         val outputOptions = MediaStoreOutputOptions.Builder(
             context.contentResolver,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -1071,6 +1111,7 @@ class CameraController(
     }
 
     fun shutdown() {
+        orientationListener.disable()
         timerJob?.cancel()
         activeRecording?.stop()
         cameraExecutor.shutdown()
