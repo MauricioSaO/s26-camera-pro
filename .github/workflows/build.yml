@@ -25,7 +25,13 @@ jobs:
           gradle-version: '8.8'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee gradle_build.log || {
+            ERR=$(grep -E "e: |FAILURE:|What went wrong:|Execution failed" -A 3 gradle_build.log | head -n 20 | tr '\n' ' ')
+            echo "::error::$ERR"
+            exit 1
+          }
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

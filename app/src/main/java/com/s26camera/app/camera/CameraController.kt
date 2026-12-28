@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -91,6 +92,7 @@ class CameraController(
         }, ContextCompat.getMainExecutor(context))
     }
 
+    @OptIn(ExperimentalZeroShutterLag::class)
     private fun rebindUseCases() {
         val provider = cameraProvider ?: return
         val lifecycleOwner = lifecycleOwnerRef ?: return
