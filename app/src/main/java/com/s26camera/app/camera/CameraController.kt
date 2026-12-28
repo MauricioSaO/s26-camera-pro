@@ -3,11 +3,20 @@ package com.s26camera.app.camera
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
+import android.util.Size
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalZeroShutterLag
@@ -52,15 +61,22 @@ data class CameraUiState(
     val isFrontCamera: Boolean = true,
     val captureMode: CaptureMode = CaptureMode.PHOTO,
     val settings: CameraSettings = CameraSettings(),
+    val proSettings: ProManualSettings = ProManualSettings(),
+    val isoMin: Int = 50,
+    val isoMax: Int = 3200,
+    val shutterMinNs: Long = 125_000L,      // 1/8000s
+    val shutterMaxNs: Long = 500_000_000L,  // 0.5s
+    val minFocusDistance: Float = 0f,
     val targetZoom: Float = 1.0f,
     val minZoom: Float = 1.0f,
     val maxZoom: Float = 6.0f,
     val hardwareMaxZoom: Float = 1.0f,
     val softwareZoomScale: Float = 1.0f,
     val lensPresets: List<LensPreset> = emptyList(),
-    val activeExtensionLabel: String = "PADRÃO",
+    val activeExtensionLabel: String = "NATIVO",
     val isZslActive: Boolean = false,
     val isUltraHdrActive: Boolean = false,
+    val isRawActive: Boolean = false,
     val flashMode: Int = ImageCapture.FLASH_MODE_OFF,
     val evIndex: Int = 0,
     val evMin: Int = 0,
@@ -70,6 +86,7 @@ data class CameraUiState(
     val isRecording: Boolean = false,
     val recordingSeconds: Long = 0L,
     val lastCapturedUri: Uri? = null,
+    val lastCapturedThumbnail: Bitmap? = null,
     val lastCaptureLatencyMs: Long? = null,
     val activeResolutionLabel: String = "",
     val errorMessage: String? = null
@@ -138,6 +155,8 @@ class CameraController(
         }
 
         val extLabel = when {
+            state.captureMode == CaptureMode.PRO -> "PRO"
+            state.captureMode == CaptureMode.RAW -> "RAW"
             useExtension && desiredExt == ExtensionMode.HDR -> "HDR"
             useExtension && desiredExt == ExtensionMode.NIGHT -> "NOITE"
             useExtension && desiredExt == ExtensionMode.BOKEH -> "RETRATO"
@@ -151,13 +170,26 @@ class CameraController(
                 AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
         }
 
-        val highResSelector = ResolutionSelector.Builder()
+        val resStrategy = when (settings.photoResolution) {
+            PhotoResolutionOption.STANDARD_12M -> ResolutionStrategy(
+                Size(4000, 3000),
+                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+            )
+            PhotoResolutionOption.MAX_SENSOR -> ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
+        }
+
+        val captureResSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectStrategy)
+            .setResolutionStrategy(resStrategy)
+            .build()
+
+        val previewResSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(aspectStrategy)
             .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
             .build()
 
         val preview = Preview.Builder()
-            .setResolutionSelector(highResSelector)
+            .setResolutionSelector(previewResSelector)
             .build()
             .also {
                 it.surfaceProvider = previewView.surfaceProvider
@@ -165,38 +197,50 @@ class CameraController(
 
         provider.unbindAll()
 
-        if (state.captureMode != CaptureMode.VIDEO) {
+        if (!state.captureMode.isVideoMode) {
             val baseInfo = runCatching { provider.getCameraInfo(finalSelector) }.getOrNull()
             val zslSupported = !useExtension && (baseInfo?.isZslSupported == true)
             val useZsl = !useExtension &&
+                state.captureMode != CaptureMode.RAW &&
+                state.captureMode != CaptureMode.PRO &&
                 settings.capturePriority == CapturePriority.SPEED &&
                 zslSupported
 
             val captureModeFlag = when {
                 useZsl -> ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-                settings.capturePriority == CapturePriority.MAX_QUALITY || useExtension ->
+                settings.capturePriority == CapturePriority.MAX_QUALITY ||
+                    useExtension ||
+                    state.captureMode == CaptureMode.RAW ||
+                    state.captureMode == CaptureMode.PRO ->
                     ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
                 else -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             }
 
-            val supportsUltraHdr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && baseInfo != null) {
+            val supportedFormats = if (baseInfo != null) {
                 runCatching {
-                    ImageCapture.getImageCaptureCapabilities(baseInfo)
-                        .supportedOutputFormats
-                        .contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
-                }.getOrDefault(false)
+                    ImageCapture.getImageCaptureCapabilities(baseInfo).supportedOutputFormats
+                }.getOrDefault(emptySet())
             } else {
-                false
+                emptySet()
             }
-            val useUltraHdr = settings.enableUltraHdr && supportsUltraHdr
+
+            val wantRaw = state.captureMode == CaptureMode.RAW &&
+                supportedFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW)
+
+            val useUltraHdr = !wantRaw &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                settings.enableUltraHdr &&
+                supportedFormats.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
 
             val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(captureModeFlag)
                 .setFlashMode(state.flashMode)
                 .setJpegQuality(settings.jpegQuality.coerceIn(80, 100))
-                .setResolutionSelector(highResSelector)
+                .setResolutionSelector(captureResSelector)
 
-            if (useUltraHdr) {
+            if (wantRaw) {
+                captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
+            } else if (useUltraHdr) {
                 captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
             }
 
@@ -216,13 +260,20 @@ class CameraController(
                 String.format(Locale.US, "%.0fMP", mp)
             } ?: ""
 
+            val rawNotice = if (state.captureMode == CaptureMode.RAW && !wantRaw) {
+                "RAW DNG indisponível nesta lente (usando JPEG)"
+            } else {
+                null
+            }
+
             _uiState.update {
                 it.copy(
                     isZslActive = useZsl,
                     isUltraHdrActive = useUltraHdr,
-                    activeExtensionLabel = extLabel,
+                    isRawActive = wantRaw,
+                    activeExtensionLabel = if (wantRaw) "RAW DNG" else extLabel,
                     activeResolutionLabel = resLabel,
-                    errorMessage = null
+                    errorMessage = rawNotice
                 )
             }
         } else {
@@ -256,21 +307,27 @@ class CameraController(
                 video
             )
 
+            val prefix = if (state.captureMode == CaptureMode.PRO_VIDEO) "PRO • " else ""
             _uiState.update {
                 it.copy(
                     isZslActive = false,
                     isUltraHdrActive = false,
-                    activeExtensionLabel = "${settings.videoResolution.label} • ${settings.videoFps}fps",
+                    isRawActive = false,
+                    activeExtensionLabel = "$prefix${settings.videoResolution.label} • ${settings.videoFps}fps",
                     activeResolutionLabel = "",
                     errorMessage = null
                 )
             }
         }
 
-        configureZoomAndExposure()
+        configureHardwareCapabilities()
+        if (state.captureMode == CaptureMode.PRO || state.captureMode == CaptureMode.PRO_VIDEO) {
+            applyProManualSettings(state.proSettings)
+        }
     }
 
-    private fun configureZoomAndExposure() {
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun configureHardwareCapabilities() {
         val cam = camera ?: return
         val zoomState = cam.cameraInfo.zoomState.value
         val hwMin = zoomState?.minZoomRatio ?: 1.0f
@@ -280,29 +337,53 @@ class CameraController(
         val effectiveMax = if (isFront) {
             maxOf(hwMax, 6.0f)
         } else {
-            maxOf(hwMax, 10.0f)
+            maxOf(hwMax, 30.0f)
         }
 
         val presets = buildList {
             if (isFront) {
-                if (hwMin < 0.9f) add(LensPreset(hwMin, String.format(Locale.US, "%.1fx", hwMin)))
-                add(LensPreset(1.0f, "1x"))
-                add(LensPreset(1.5f, "1.5x"))
-                add(LensPreset(2.0f, "2x"))
-                add(LensPreset(3.0f, "3x"))
-                add(LensPreset(4.0f, "4x"))
+                if (hwMin < 0.9f) add(LensPreset(hwMin, String.format(Locale.US, "%.1f", hwMin)))
+                add(LensPreset(1.0f, "1"))
+                add(LensPreset(1.5f, "1.5"))
+                add(LensPreset(2.0f, "2"))
+                add(LensPreset(3.0f, "3"))
+                add(LensPreset(4.0f, "4"))
             } else {
-                if (hwMin <= 0.7f) add(LensPreset(hwMin, "0.6x"))
-                add(LensPreset(1.0f, "1x"))
-                add(LensPreset(2.0f, "2x"))
-                if (effectiveMax >= 3.0f) add(LensPreset(3.0f, "3x"))
-                if (effectiveMax >= 10.0f) add(LensPreset(10.0f, "10x"))
+                if (hwMin <= 0.7f) add(LensPreset(hwMin, ".6"))
+                add(LensPreset(1.0f, "1"))
+                add(LensPreset(2.0f, "2"))
+                if (effectiveMax >= 3.0f) add(LensPreset(3.0f, "3"))
+                if (effectiveMax >= 10.0f) add(LensPreset(10.0f, "10"))
+                if (effectiveMax >= 20.0f) add(LensPreset(20.0f, "20"))
+                if (effectiveMax >= 30.0f) add(LensPreset(30.0f, "30"))
             }
         }
 
         val expState = cam.cameraInfo.exposureState
         val evRange = expState.exposureCompensationRange
         val evStep = expState.exposureCompensationStep.toFloat()
+
+        // Query Camera2 manual ISO / Shutter / Focus limits
+        var isoMin = 50
+        var isoMax = 3200
+        var shutterMinNs = 125_000L
+        var shutterMaxNs = 500_000_000L
+        var minFocusDist = 0f
+
+        runCatching {
+            val c2Info = Camera2CameraInfo.from(cam.cameraInfo)
+            c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { r ->
+                isoMin = r.lower
+                isoMax = r.upper
+            }
+            c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { r ->
+                shutterMinNs = r.lower.coerceAtLeast(100_000L)
+                shutterMaxNs = r.upper.coerceAtMost(2_000_000_000L)
+            }
+            c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.let { d ->
+                minFocusDist = d
+            }
+        }
 
         _uiState.update {
             it.copy(
@@ -315,10 +396,71 @@ class CameraController(
                 evIndex = 0,
                 evMin = evRange.lower,
                 evMax = evRange.upper,
-                evStep = evStep
+                evStep = evStep,
+                isoMin = isoMin,
+                isoMax = isoMax,
+                shutterMinNs = shutterMinNs,
+                shutterMaxNs = shutterMaxNs,
+                minFocusDistance = minFocusDist
             )
         }
         applyZoom(1.0f)
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun updateProSettings(transform: (ProManualSettings) -> ProManualSettings) {
+        val next = transform(_uiState.value.proSettings)
+        _uiState.update { it.copy(proSettings = next) }
+        applyProManualSettings(next)
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyProManualSettings(pro: ProManualSettings) {
+        val cam = camera ?: return
+        val state = _uiState.value
+        val c2Control = Camera2CameraControl.from(cam.cameraControl)
+
+        val builder = CaptureRequestOptions.Builder()
+
+        if (!pro.isAutoIso || !pro.isAutoShutter) {
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE,
+                CaptureRequest.CONTROL_AE_MODE_OFF
+            )
+            builder.setCaptureRequestOption(
+                CaptureRequest.SENSOR_SENSITIVITY,
+                pro.iso.coerceIn(state.isoMin, state.isoMax)
+            )
+            builder.setCaptureRequestOption(
+                CaptureRequest.SENSOR_EXPOSURE_TIME,
+                pro.shutterNs.coerceIn(state.shutterMinNs, state.shutterMaxNs)
+            )
+        } else {
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE,
+                CaptureRequest.CONTROL_AE_MODE_ON
+            )
+        }
+
+        if (!pro.isAutoFocus && state.minFocusDistance > 0f) {
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_OFF
+            )
+            builder.setCaptureRequestOption(
+                CaptureRequest.LENS_FOCUS_DISTANCE,
+                pro.focusDistance.coerceIn(0f, state.minFocusDistance)
+            )
+        } else {
+            val afMode = if (state.captureMode.isVideoMode) {
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            } else {
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            }
+            builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, afMode)
+        }
+
+        c2Control.setCaptureRequestOptions(builder.build())
     }
 
     fun applyZoom(requestedZoom: Float) {
@@ -360,6 +502,14 @@ class CameraController(
         if (_uiState.value.isRecording || _uiState.value.captureMode == mode) return
         _uiState.update { it.copy(captureMode = mode) }
         rebindUseCases()
+    }
+
+    fun cyclePhotoResolution() {
+        val next = when (_uiState.value.settings.photoResolution) {
+            PhotoResolutionOption.STANDARD_12M -> PhotoResolutionOption.MAX_SENSOR
+            PhotoResolutionOption.MAX_SENSOR -> PhotoResolutionOption.STANDARD_12M
+        }
+        updateSettings({ it.copy(photoResolution = next) }, needsRebind = true)
     }
 
     fun updateSettings(transform: (CameraSettings) -> CameraSettings, needsRebind: Boolean = true) {
@@ -436,12 +586,40 @@ class CameraController(
         val capture = imageCapture ?: return
         val startMs = System.currentTimeMillis()
         val state = _uiState.value
+
+        onCapturedFlash()
+
+        if (state.isRawActive) {
+            val outputOptions = ImageSaver.createRawOutputOptions(context)
+            capture.takePicture(
+                outputOptions,
+                cameraExecutor,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        val elapsed = System.currentTimeMillis() - startMs
+                        _uiState.update {
+                            it.copy(
+                                lastCapturedUri = outputFileResults.savedUri ?: it.lastCapturedUri,
+                                lastCaptureLatencyMs = elapsed,
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        _uiState.update {
+                            it.copy(errorMessage = "Erro ao salvar RAW: ${exception.message}")
+                        }
+                    }
+                }
+            )
+            return
+        }
+
         val swScale = state.softwareZoomScale
         val shouldMirror = state.isFrontCamera && state.settings.mirrorFrontCamera
         val ratio = state.settings.aspectRatio
         val quality = state.settings.jpegQuality
-
-        onCapturedFlash()
 
         capture.takePicture(
             cameraExecutor,
@@ -449,7 +627,7 @@ class CameraController(
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val captureElapsed = System.currentTimeMillis() - startMs
                     scope.launch(Dispatchers.IO) {
-                        val savedUri = ImageSaver.saveCapturedImage(
+                        val result = ImageSaver.saveCapturedImage(
                             context = context,
                             imageProxy = image,
                             softwareZoomScale = swScale,
@@ -459,7 +637,8 @@ class CameraController(
                         )
                         _uiState.update {
                             it.copy(
-                                lastCapturedUri = savedUri ?: it.lastCapturedUri,
+                                lastCapturedUri = result.uri ?: it.lastCapturedUri,
+                                lastCapturedThumbnail = result.thumbnail ?: it.lastCapturedThumbnail,
                                 lastCaptureLatencyMs = captureElapsed,
                                 errorMessage = null
                             )

@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.s26camera.app.camera.CameraSettings
 import com.s26camera.app.camera.CapturePriority
+import com.s26camera.app.camera.PhotoResolutionOption
 import com.s26camera.app.camera.VideoResolutionOption
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,7 +62,6 @@ fun SettingsSheet(
                 color = Color.White
             )
 
-            // Capture Priority
             SectionTitle("Prioridade de Captura")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -98,6 +98,23 @@ fun SettingsSheet(
                 }
             }
 
+            SectionTitle("Resolução de Foto")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PhotoResolutionOption.entries.forEach { res ->
+                    PillOption(
+                        label = if (res == PhotoResolutionOption.STANDARD_12M) "12M (Rápido)" else "MAX (Sensor)",
+                        selected = settings.photoResolution == res,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onUpdateSettings({ it.copy(photoResolution = res) }, true)
+                        }
+                    )
+                }
+            }
+
             ToggleRow(
                 title = "HDR Nativo Samsung (Extensions)",
                 subtitle = "Usa pipeline HDR multi-frame no modo Foto",
@@ -116,17 +133,15 @@ fun SettingsSheet(
                 }
             )
 
-            // JPEG Quality
             SectionTitle("Qualidade JPEG")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(92, 96, 100).forEach { q ->
-                    val selected = settings.jpegQuality == q
                     PillOption(
                         label = "$q%",
-                        selected = selected,
+                        selected = settings.jpegQuality == q,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             onUpdateSettings({ it.copy(jpegQuality = q) }, true)
@@ -137,7 +152,6 @@ fun SettingsSheet(
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-            // Video Settings
             SectionTitle("Vídeo")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -172,7 +186,6 @@ fun SettingsSheet(
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-            // Composition & Helpers
             SectionTitle("Auxiliares e Composição")
             ToggleRow(
                 title = "Linhas de Grade (3x3)",

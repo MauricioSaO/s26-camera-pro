@@ -9,11 +9,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageProxy
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.min
+
+data class SavedPhotoResult(
+    val uri: Uri?,
+    val thumbnail: Bitmap?
+)
 
 object ImageSaver {
 
@@ -24,7 +30,7 @@ object ImageSaver {
         mirrorHorizontally: Boolean,
         aspectRatio: CameraAspectRatio,
         jpegQuality: Int
-    ): Uri? {
+    ): SavedPhotoResult {
         return try {
             val buffer = imageProxy.planes[0].buffer
             val rawBytes = ByteArray(buffer.remaining())
@@ -35,11 +41,10 @@ object ImageSaver {
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
 
             val finalBytes: ByteArray = if (!needsTransform) {
-                // Zero-recompression passthrough preserves 100% sensor detail and Ultra HDR gainmap
                 rawBytes
             } else {
                 val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                    ?: return null
+                    ?: return SavedPhotoResult(null, null)
 
                 val oriented = if (rotationDegrees != 0 || mirrorHorizontally) {
                     val matrix = Matrix().apply {
@@ -93,10 +98,55 @@ object ImageSaver {
                 out.toByteArray()
             }
 
-            writeJpegToMediaStore(context, finalBytes)
+            val uri = writeJpegToMediaStore(context, finalBytes)
+            val thumb = decodeThumbnail(finalBytes, rotationDegrees, mirrorHorizontally, needsTransform)
+            SavedPhotoResult(uri, thumb)
         } finally {
             imageProxy.close()
         }
+    }
+
+    fun createRawOutputOptions(context: Context): ImageCapture.OutputFileOptions {
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+            .format(System.currentTimeMillis())
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "S26_RAW_$timestamp.dng")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_PICTURES}/S26Camera"
+                )
+            }
+        }
+        return ImageCapture.OutputFileOptions.Builder(
+            context.contentResolver,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            contentValues
+        ).build()
+    }
+
+    private fun decodeThumbnail(
+        jpegBytes: ByteArray,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean,
+        alreadyTransformed: Boolean
+    ): Bitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 16 }
+            val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
+                ?: return null
+            if (alreadyTransformed || (rotationDegrees == 0 && !mirrorHorizontally)) {
+                return bmp
+            }
+            val matrix = Matrix().apply {
+                if (rotationDegrees != 0) postRotate(rotationDegrees.toFloat())
+                if (mirrorHorizontally) postScale(-1f, 1f)
+            }
+            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true).also {
+                if (it !== bmp) bmp.recycle()
+            }
+        }.getOrNull()
     }
 
     private fun writeJpegToMediaStore(context: Context, bytes: ByteArray): Uri? {

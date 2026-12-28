@@ -13,7 +13,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,9 +67,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -95,7 +100,8 @@ fun CameraScreen(controller: CameraController) {
     var showShutterFlash by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var showEvSlider by remember { mutableStateOf(false) }
-    var showZoomSlider by remember { mutableStateOf(false) }
+    var showZoomRuler by remember { mutableStateOf(false) }
+    var showMorePanel by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var tiltDegrees by remember { mutableFloatStateOf(0f) }
 
@@ -104,7 +110,6 @@ fun CameraScreen(controller: CameraController) {
         label = "swZoomScale"
     )
 
-    // Horizon level sensor
     DisposableEffect(settings.showLevel) {
         if (!settings.showLevel) {
             onDispose { }
@@ -115,8 +120,7 @@ fun CameraScreen(controller: CameraController) {
                 override fun onSensorChanged(event: SensorEvent) {
                     val x = event.values[0]
                     val y = event.values[1]
-                    val angle = Math.toDegrees(atan2(x.toDouble(), y.toDouble())).toFloat()
-                    tiltDegrees = angle
+                    tiltDegrees = Math.toDegrees(atan2(x.toDouble(), y.toDouble())).toFloat()
                 }
 
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -150,7 +154,6 @@ fun CameraScreen(controller: CameraController) {
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Aspect-ratio matched Viewfinder Container
         val previewModifier = when (settings.aspectRatio) {
             CameraAspectRatio.RATIO_3_4 -> Modifier
                 .fillMaxWidth()
@@ -173,14 +176,21 @@ fun CameraScreen(controller: CameraController) {
                 .pointerInput(uiState.minZoom, uiState.maxZoom) {
                     detectTransformGestures { _, _, zoomChange, _ ->
                         if (abs(zoomChange - 1f) > 0.005f) {
+                            showZoomRuler = true
                             controller.applyZoom(uiState.targetZoom * zoomChange)
                         }
                     }
                 }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
+                        if (showMorePanel) {
+                            showMorePanel = false
+                            return@detectTapGestures
+                        }
                         focusPoint = offset
-                        showEvSlider = uiState.evMax > uiState.evMin
+                        showEvSlider = uiState.evMax > uiState.evMin &&
+                            uiState.captureMode != CaptureMode.PRO &&
+                            uiState.captureMode != CaptureMode.PRO_VIDEO
                         controller.tapToFocus(offset.x, offset.y)
                     }
                 }
@@ -205,7 +215,6 @@ fun CameraScreen(controller: CameraController) {
                 }
             )
 
-            // 3x3 Rule-of-Thirds Grid Overlay
             if (settings.showGrid) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val lineColor = Color.White.copy(alpha = 0.28f)
@@ -219,7 +228,6 @@ fun CameraScreen(controller: CameraController) {
                 }
             }
 
-            // Horizon Level Indicator
             if (settings.showLevel) {
                 val isLevel = abs(tiltDegrees) < 1.5f
                 Box(
@@ -232,7 +240,6 @@ fun CameraScreen(controller: CameraController) {
                 )
             }
 
-            // Focus Ring
             focusPoint?.let { point ->
                 Box(
                     modifier = Modifier
@@ -247,7 +254,6 @@ fun CameraScreen(controller: CameraController) {
                 )
             }
 
-            // Shutter Visual Flash
             AnimatedVisibility(
                 visible = showShutterFlash,
                 enter = fadeIn(),
@@ -260,7 +266,6 @@ fun CameraScreen(controller: CameraController) {
                 )
             }
 
-            // Countdown Overlay
             if (uiState.countdownRemaining > 0) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -276,37 +281,45 @@ fun CameraScreen(controller: CameraController) {
             }
         }
 
-        // Top Quick Controls Bar
-        Column(
+        // Top Bar (One UI style: telemetry on left, clean icons on right)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Settings
-                IconButton(
-                    onClick = { showSettingsSheet = true },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Configurações",
-                        tint = Color.White
-                    )
+            val badge = buildString {
+                if (uiState.activeResolutionLabel.isNotEmpty()) {
+                    append(uiState.activeResolutionLabel)
+                    append(" • ")
                 }
+                append(if (uiState.isZslActive) "ZSL" else uiState.activeExtensionLabel)
+                if (uiState.isUltraHdrActive) append(" • U-HDR")
+                uiState.lastCaptureLatencyMs?.let { append(" • ${it}ms") }
+            }
+            Box(
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = badge,
+                    color = Color(0xFFFFD60A),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
 
-                // Flash (Rear)
-                if (!uiState.isFrontCamera && uiState.captureMode != CaptureMode.VIDEO) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!uiState.isFrontCamera && !uiState.captureMode.isVideoMode) {
                     IconButton(
                         onClick = { controller.cycleFlashMode() },
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
                         val icon = when (uiState.flashMode) {
                             ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
@@ -317,74 +330,71 @@ fun CameraScreen(controller: CameraController) {
                             imageVector = icon,
                             contentDescription = "Flash",
                             tint = if (uiState.flashMode == ImageCapture.FLASH_MODE_OFF) Color.White
-                            else Color(0xFFFFD60A)
+                            else Color(0xFFFFD60A),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                // Timer
-                if (uiState.captureMode != CaptureMode.VIDEO) {
+                if (!uiState.captureMode.isVideoMode) {
+                    Text(
+                        text = settings.photoResolution.label,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { controller.cyclePhotoResolution() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+
+                Text(
+                    text = settings.aspectRatio.label,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable { controller.cycleAspectRatio() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+
+                if (!uiState.captureMode.isVideoMode) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { controller.cycleTimer() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Default.Timer,
                             contentDescription = "Timer",
                             tint = if (settings.timerSeconds > 0) Color(0xFFFFD60A) else Color.White,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         if (settings.timerSeconds > 0) {
                             Text(
                                 text = "${settings.timerSeconds}s",
                                 color = Color(0xFFFFD60A),
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
 
-                // Aspect Ratio Pill
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .clickable { controller.cycleAspectRatio() }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                IconButton(
+                    onClick = { showSettingsSheet = true },
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Text(
-                        text = settings.aspectRatio.label,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                // Quality / Telemetry Pill
-                val badge = buildString {
-                    if (uiState.activeResolutionLabel.isNotEmpty()) {
-                        append(uiState.activeResolutionLabel)
-                        append(" • ")
-                    }
-                    append(if (uiState.isZslActive) "ZSL" else uiState.activeExtensionLabel)
-                    if (uiState.isUltraHdrActive) append(" • U-HDR")
-                    uiState.lastCaptureLatencyMs?.let { append(" • ${it}ms") }
-                }
-                Box(
-                    modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = badge,
-                        color = Color(0xFFFFD60A),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Configurações",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -398,7 +408,7 @@ fun CameraScreen(controller: CameraController) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 58.dp)
+                    .padding(top = 52.dp)
                     .background(Color(0xFFD32F2F), RoundedCornerShape(16.dp))
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
@@ -411,22 +421,35 @@ fun CameraScreen(controller: CameraController) {
             }
         }
 
-        // Bottom Controls
+        // Bottom One UI Controls Stack
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.62f))
                 .navigationBarsPadding()
-                .padding(top = 10.dp, bottom = 18.dp),
+                .padding(bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Exposure Compensation (EV) Slider after tap-to-focus
+            // Floating MAIS Panel
+            AnimatedVisibility(
+                visible = showMorePanel,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 }
+            ) {
+                MoreModesPanel(
+                    activeMode = uiState.captureMode,
+                    onSelectMode = { mode -> controller.setCaptureMode(mode) },
+                    onClose = { showMorePanel = false },
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+
+            // EV Slider on Tap-to-Focus
             AnimatedVisibility(visible = showEvSlider && uiState.evMax > uiState.evMin) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 2.dp),
+                        .padding(horizontal = 28.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val evValue = uiState.evIndex * uiState.evStep
@@ -451,33 +474,33 @@ fun CameraScreen(controller: CameraController) {
                 }
             }
 
-            // Fine Zoom Slider
-            AnimatedVisibility(visible = showZoomSlider) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "%.1fx", uiState.targetZoom),
-                        color = Color(0xFFFFD60A),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.width(44.dp)
-                    )
-                    Slider(
-                        value = uiState.targetZoom,
-                        onValueChange = { controller.applyZoom(it) },
-                        valueRange = uiState.minZoom..uiState.maxZoom,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFFFFD60A),
-                            activeTrackColor = Color(0xFFFFD60A),
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+            // Pro Manual Controls Bar (only in PRO / VÍDEO PRO)
+            AnimatedVisibility(
+                visible = uiState.captureMode == CaptureMode.PRO ||
+                    uiState.captureMode == CaptureMode.PRO_VIDEO
+            ) {
+                ProControlsBar(
+                    pro = uiState.proSettings,
+                    isoMin = uiState.isoMin,
+                    isoMax = uiState.isoMax,
+                    shutterMinNs = uiState.shutterMinNs,
+                    shutterMaxNs = uiState.shutterMaxNs,
+                    minFocusDistance = uiState.minFocusDistance,
+                    onUpdatePro = { controller.updateProSettings(it) },
+                    modifier = Modifier.padding(bottom = 10.dp)
+                )
+            }
+
+            // One UI Translucent Zoom Ruler
+            AnimatedVisibility(visible = showZoomRuler) {
+                OneUiZoomRuler(
+                    currentZoom = uiState.targetZoom,
+                    minZoom = uiState.minZoom,
+                    maxZoom = uiState.maxZoom,
+                    onZoomChange = { controller.applyZoom(it) },
+                    onClose = { showZoomRuler = false },
+                    modifier = Modifier.padding(bottom = 10.dp)
+                )
             }
 
             // Lens / Zoom Preset Pills
@@ -489,47 +512,32 @@ fun CameraScreen(controller: CameraController) {
                     val isSelected = abs(uiState.targetZoom - preset.zoomRatio) < 0.14f
                     Box(
                         modifier = Modifier
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(
-                                if (isSelected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.16f)
+                                if (isSelected) Color.White.copy(alpha = 0.24f)
+                                else Color.Black.copy(alpha = 0.35f)
                             )
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 controller.applyZoom(preset.zoomRatio)
-                                showZoomSlider = isSelected && !showZoomSlider
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                showZoomRuler = true
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = preset.label,
-                            color = if (isSelected) Color.Black else Color.White,
-                            fontSize = 12.sp,
+                            color = if (isSelected) Color(0xFFFFD60A) else Color.White,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Mode Carousel
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CaptureMode.entries.forEach { mode ->
-                    CaptureModeChip(
-                        label = mode.label,
-                        selected = uiState.captureMode == mode,
-                        onClick = { controller.setCaptureMode(mode) }
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Shutter Row
+            // Shutter Row (Real Thumbnail | Shutter | Switch Camera)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -537,12 +545,13 @@ fun CameraScreen(controller: CameraController) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Gallery
+                // Real Photo Thumbnail
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.14f))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                         .clickable {
                             val intent = Intent(Intent.ACTION_VIEW).apply {
                                 val uri = uiState.lastCapturedUri
@@ -557,22 +566,33 @@ fun CameraScreen(controller: CameraController) {
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.PhotoLibrary,
-                        contentDescription = "Galeria",
-                        tint = Color.White
-                    )
+                    val thumb = uiState.lastCapturedThumbnail
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb.asImageBitmap(),
+                            contentDescription = "Última foto",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.PhotoLibrary,
+                            contentDescription = "Galeria",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
 
-                // Shutter / Record Button
+                // Shutter / Record Button (clean One UI solid white circle)
                 Box(
                     modifier = Modifier
-                        .size(76.dp)
+                        .size(74.dp)
                         .clip(CircleShape)
-                        .border(4.dp, Color.White, CircleShape)
+                        .border(3.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (uiState.captureMode != CaptureMode.VIDEO) {
+                            if (!uiState.captureMode.isVideoMode) {
                                 controller.triggerPhotoCapture { showShutterFlash = true }
                             } else {
                                 controller.toggleVideoRecording()
@@ -581,11 +601,11 @@ fun CameraScreen(controller: CameraController) {
                     contentAlignment = Alignment.Center
                 ) {
                     val innerColor = when {
-                        uiState.captureMode == CaptureMode.VIDEO && uiState.isRecording -> Color.Red
-                        uiState.captureMode == CaptureMode.VIDEO -> Color(0xFFE53935)
+                        uiState.captureMode.isVideoMode && uiState.isRecording -> Color.Red
+                        uiState.captureMode.isVideoMode -> Color(0xFFE53935)
                         else -> Color.White
                     }
-                    val innerSize = if (uiState.isRecording) 30.dp else 62.dp
+                    val innerSize = if (uiState.isRecording) 28.dp else 64.dp
                     val innerShape = if (uiState.isRecording) RoundedCornerShape(8.dp) else CircleShape
                     Box(
                         modifier = Modifier
@@ -595,7 +615,7 @@ fun CameraScreen(controller: CameraController) {
                     )
                 }
 
-                // Switch Front / Rear
+                // Switch Front / Rear Camera
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -607,9 +627,40 @@ fun CameraScreen(controller: CameraController) {
                     Icon(
                         imageVector = Icons.Default.Cameraswitch,
                         contentDescription = "Trocar Câmera",
-                        tint = Color.White
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // One UI Bottom Mode Strip: RETRATO | FOTO | VÍDEO | MAIS
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(CaptureMode.PORTRAIT, CaptureMode.PHOTO, CaptureMode.VIDEO).forEach { mode ->
+                    ModeStripItem(
+                        label = mode.label,
+                        selected = !showMorePanel && uiState.captureMode == mode,
+                        onClick = {
+                            showMorePanel = false
+                            controller.setCaptureMode(mode)
+                        }
+                    )
+                }
+                val isMoreActive = showMorePanel || uiState.captureMode.isInMoreMenu
+                val moreLabel = if (uiState.captureMode.isInMoreMenu && !showMorePanel) {
+                    uiState.captureMode.label
+                } else {
+                    "MAIS"
+                }
+                ModeStripItem(
+                    label = moreLabel,
+                    selected = isMoreActive,
+                    onClick = { showMorePanel = !showMorePanel }
+                )
             }
 
             uiState.errorMessage?.let { msg ->
@@ -617,7 +668,7 @@ fun CameraScreen(controller: CameraController) {
                 Text(
                     text = msg,
                     color = Color(0xFFFF6B6B),
-                    fontSize = 12.sp
+                    fontSize = 11.sp
                 )
             }
         }
@@ -635,19 +686,19 @@ fun CameraScreen(controller: CameraController) {
 }
 
 @Composable
-private fun CaptureModeChip(
+private fun ModeStripItem(
     label: String,
     selected: Boolean,
     onClick: () -> Unit
 ) {
     Text(
         text = label,
-        color = if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.65f),
+        color = if (selected) Color.White else Color.White.copy(alpha = 0.55f),
         fontSize = 13.sp,
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     )
 }
